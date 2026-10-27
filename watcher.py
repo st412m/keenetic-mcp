@@ -16,7 +16,7 @@ this module):
     {
       "defaults": {
         "method": "POST",
-        "url": "http://192.168.1.54:8123/api/webhook/router_event",
+        "url": "http://192.0.2.10:8123/api/webhook/router_event",
         "body": {"text": "${message}"},
         "cooldown": 60
       },
@@ -80,7 +80,8 @@ LAN address>"' at startup, and again whenever the session is renewed after a
 401. That is the same line a human logging into the web configurator produces,
 so a rule watching for logins will see the watcher too; use 'exclude' on the
 router's own address if you only care about everyone else. It does not write
-'Core::Authenticator', which is the telnet/SSH channel. And core.rci_lock is now
+'Core::Authenticator', which is the telnet/SSH channel. On the local RCI
+(127.0.0.1:79) there is no login and no such line. And core.rci_lock is now
 taken only by the server's own calls - it stays because the guarantee it gives
 is still needed the moment a second caller appears in core.
 """
@@ -112,6 +113,7 @@ from toolmeta import meta
 
 START_DELAY = 20          # let the socket bind and the first auth settle
 LOG_FETCH_TIMEOUT = 20    # 'show log' is the heaviest call the watcher makes
+LOG_WINDOW = 500          # last log lines read per poll (show log max-lines)
 DEFAULT_RCI_INTERVAL = 30
 DEFAULT_COOLDOWN = 60     # seconds, per rule and per event key
 DEFAULT_MAX_EVENTS = 5    # notifications per rule per poll, a flood stopper
@@ -139,6 +141,10 @@ _stats = {
     "rules": {},
     "last_cycle": None,
     "last_error": None,
+    "last_error_at": None,
+    "poll_errors": 0,
+    # Log source: gaps counts polls where the anchor was not in the window.
+    "log": {"window": LOG_WINDOW, "gaps": 0, "last_gap": None, "last_poll_lines": None},
 }
 _rules = []
 _next_run = {}
@@ -318,18 +324,25 @@ def mask_headers(headers, values=None):
 #   md5(login:realm:password) -> sha256(challenge + md5)
 #   POST /auth {"login": ..., "password": sha256}
 
-_sess = {"cookie": None, "logins": 0, "since": None, "last_error": None}
+# no_auth: GET /auth answered without asking for a login (the local RCI on
+# 127.0.0.1:79 answers 403). While set, polls go out without a cookie and
+# without a fresh /auth; a 401 clears it. Same rule as core.auth_not_needed,
+# kept separately because this is a separate session.
+_sess = {"cookie": None, "no_auth": False, "logins": 0, "since": None, "last_error": None}
 _sess_lock = threading.RLock()
 
 
 def _session_auth():
-    """Log in with our own cookie. Returns True on success."""
+    """Log in with our own cookie. Returns True after a login, False when the
+    router does not ask for one."""
     try:
         urllib.request.urlopen(urllib.request.Request("%s/auth" % core.HOST),
                                timeout=LOG_FETCH_TIMEOUT)
     except urllib.error.HTTPError as e:
         if e.code != 401:
-            raise
+            _sess["no_auth"] = True
+            return False
+        _sess["no_auth"] = False
         realm = e.headers.get("X-NDM-Realm", "")
         challenge = e.headers.get("X-NDM-Challenge", "")
         cookie_header = e.headers.get("Set-Cookie", "")
@@ -352,14 +365,14 @@ def _session_auth():
         _sess["since"] = _now_str()
         _sess["last_error"] = None
         return True
-    # No 401 at all means the router is not asking us to authenticate; carry on
-    # with whatever cookie we have rather than inventing an error.
+    # No 401 at all means the router is not asking us to authenticate.
+    _sess["no_auth"] = True
     return False
 
 
 def _session_get(path, timeout):
     """GET /rci/<path> on our own session, one retry after a 401."""
-    if not _sess["cookie"]:
+    if not _sess["cookie"] and not _sess["no_auth"]:
         _session_auth()
 
     def do_request():
@@ -381,6 +394,7 @@ def _session_get(path, timeout):
         if e.code != 401:
             raise
         _sess["cookie"] = None
+        _sess["no_auth"] = False
         _session_auth()
         resp = do_request()
     return resp.read().decode("utf-8", "replace")
@@ -394,7 +408,7 @@ def _session_post(commands, timeout):
     Found the hard way on 2026-08-03, when 2.7.1 first moved the log source to
     the GET client and every log poll came back 404.
     """
-    if not _sess["cookie"]:
+    if not _sess["cookie"] and not _sess["no_auth"]:
         _session_auth()
     payload = json.dumps(commands).encode()
 
@@ -415,6 +429,7 @@ def _session_post(commands, timeout):
         if e.code != 401:
             raise
         _sess["cookie"] = None
+        _sess["no_auth"] = False
         _session_auth()
         resp = do_request()
     return resp.read().decode("utf-8", "replace")
@@ -424,20 +439,24 @@ def fetch_rci(path, timeout=LOG_FETCH_TIMEOUT):
     """Read /rci/<path> as parsed JSON. Takes the watcher's lock, never core's."""
     with _sess_lock:
         try:
-            return json.loads(_session_get(path, timeout))
+            data = json.loads(_session_get(path, timeout))
         except Exception as e:
             _sess["last_error"] = "%s %s: %s" % (_now_str(), type(e).__name__, e)
             raise
+        _sess["last_error"] = None
+        return data
 
 
 def fetch_rci_post(commands, timeout=LOG_FETCH_TIMEOUT):
     """Same, for reads that only exist as a POST command body."""
     with _sess_lock:
         try:
-            return json.loads(_session_post(commands, timeout))
+            data = json.loads(_session_post(commands, timeout))
         except Exception as e:
             _sess["last_error"] = "%s %s: %s" % (_now_str(), type(e).__name__, e)
             raise
+        _sess["last_error"] = None
+        return data
 
 
 # --- rules ------------------------------------------------------------------
@@ -740,7 +759,8 @@ def _find_new(hashes, anchor):
 
 
 def poll_log(rules):
-    log_dict = _log_dict(fetch_rci_post({"show": {"log": {}}}, LOG_FETCH_TIMEOUT))
+    log_dict = _log_dict(fetch_rci_post({"show": {"log": {"max-lines": LOG_WINDOW}}},
+                                        LOG_FETCH_TIMEOUT))
     if not isinstance(log_dict, dict):
         return
     keys = sorted(log_dict.keys(), key=lambda x: int(x) if str(x).isdigit() else 0)
@@ -753,16 +773,25 @@ def poll_log(rules):
     start = _find_new(hashes, anchor)
 
     if start is None:
-        # First run, or the buffer moved further than we can match (reboot,
-        # burst). Adopt the current tail as normal and report nothing: the
-        # alternative is replaying a whole boot's worth of lines as news.
+        # First run, or more than LOG_WINDOW lines were written since the last
+        # poll (burst, long downtime). Adopt the current tail as normal and
+        # report nothing: the alternative is replaying a window of old lines
+        # as news. A lost place is counted as a gap.
         if anchor:
-            syslog("INFO: watcher lost its place in the log (reboot or burst), resynced")
+            with _lock:
+                _stats["log"]["gaps"] += 1
+                _stats["log"]["last_gap"] = _now_str()
+                _stats["log"]["last_poll_lines"] = 0
+            syslog("WARNING: watcher lost its place in the log (more than %d lines since "
+                   "the last poll), resynced; lines in between were not examined"
+                   % LOG_WINDOW)
         _state["log"]["anchor"] = hashes[-ANCHOR_LEN:]
         _save_state()
         return
 
     new_lines = lines[start:]
+    with _lock:
+        _stats["log"]["last_poll_lines"] = len(new_lines)
     _state["log"]["anchor"] = hashes[-ANCHOR_LEN:]
     _save_state()
     if not new_lines:
@@ -948,30 +977,47 @@ def watcher_loop():
             rules, reloaded = load_rules()
             if reloaded:
                 _next_run.clear()
-            now = time.time()
-            for src_key, (interval, fn, arg) in _plan(rules).items():
-                if _next_run.get(src_key, 0) > now:
-                    continue
-                _next_run[src_key] = now + interval
-                try:
-                    if fn is poll_rci:
-                        fn(arg[0], arg[1])
-                    else:
-                        fn(arg)
-                except Exception as e:
-                    with _lock:
-                        _stats["last_error"] = "%s %s: %s: %s" % (
-                            _now_str(), src_key, type(e).__name__, mask_secrets(e))
-                    syslog("ERROR: watcher poll %s: %s: %s"
-                           % (src_key, type(e).__name__, mask_secrets(e)))
-            with _lock:
-                _stats["last_cycle"] = _now_str()
+            run_cycle(rules)
         except Exception as e:
-            with _lock:
-                _stats["last_error"] = "%s cycle: %s: %s" % (
-                    _now_str(), type(e).__name__, mask_secrets(e))
+            _record_error("%s cycle: %s: %s" % (_now_str(), type(e).__name__, mask_secrets(e)))
             syslog("ERROR: watcher cycle: %s: %s" % (type(e).__name__, mask_secrets(e)))
         time.sleep(1)
+
+
+def _record_error(text):
+    with _lock:
+        _stats["last_error"] = text
+        _stats["last_error_at"] = _now_str()
+        _stats["poll_errors"] += 1
+
+
+def run_cycle(rules):
+    """Run every source that is due. The next run of a source is planned from
+    the end of its poll, so a poll slower than its interval does not turn into
+    back-to-back reads. last_error is cleared after a cycle in which every
+    poll that ran succeeded."""
+    ran = failed = False
+    for src_key, (interval, fn, arg) in _plan(rules).items():
+        if _next_run.get(src_key, 0) > time.time():
+            continue
+        ran = True
+        try:
+            if fn is poll_rci:
+                fn(arg[0], arg[1])
+            else:
+                fn(arg)
+        except Exception as e:
+            failed = True
+            _record_error("%s %s: %s: %s" % (
+                _now_str(), src_key, type(e).__name__, mask_secrets(e)))
+            syslog("ERROR: watcher poll %s: %s: %s"
+                   % (src_key, type(e).__name__, mask_secrets(e)))
+        finally:
+            _next_run[src_key] = time.time() + interval
+    with _lock:
+        if ran and not failed:
+            _stats["last_error"] = None
+        _stats["last_cycle"] = _now_str()
 
 
 def start():
@@ -1007,6 +1053,8 @@ def tool_get_watch_status(args):
             "started": _stats["started"],
             "last_cycle": _stats["last_cycle"],
             "last_error": _stats["last_error"],
+            "last_error_at": _stats["last_error_at"],
+            "poll_errors": _stats["poll_errors"],
             "rules_file": _stats["rules_file"] or rules_path(),
             "rules_mtime": _stats["rules_mtime"],
             "rules_error": _stats["rules_error"],
@@ -1014,15 +1062,17 @@ def tool_get_watch_status(args):
             "poll_interval_default": core.WATCH_INTERVAL,
             # The watcher's own RCI session. session_active false with a
             # session_error set means polls are failing to log in, which looks
-            # from the outside exactly like "no events happened".
+            # from the outside exactly like "no events happened". A router
+            # that asks for no login counts as an active session.
             "rci_session": {
                 "own_session": True,
-                "active": bool(_sess["cookie"]),
+                "active": bool(_sess["cookie"]) or _sess["no_auth"],
                 "logins": _sess["logins"],
                 "since": _sess["since"],
                 "last_error": _sess["last_error"],
             },
             "log_anchor": len(_state["log"].get("anchor") or []),
+            "log": dict(_stats["log"]),
             "rules": [],
         }
         now = time.time()

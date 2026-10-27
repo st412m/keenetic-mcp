@@ -1,8 +1,9 @@
 import json
 import re
 
+import core
 from core import _rci_get, _rci_node, rci
-from helpers import _format_log_line, _get_ap, _get_extender_hosts, _get_hotspot_hosts, _get_node, _log_time_window, _parse_log_dict, pre_ntp_notice
+from helpers import _format_log_line, _get_ap, _get_extender_hosts, _get_hotspot_hosts, _get_node, _line_ts, _log_time_window, _parse_bound, _parse_log_dict, pre_ntp_notice
 
 
 def tool_get_clients(args):
@@ -73,27 +74,68 @@ def tool_get_interfaces(args):
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
-def tool_get_log(args):
-    lines = args.get("lines", 50)
-    filter_text = args.get("filter", "")
-    result = rci({"show": {"log": {}}}, timeout=30)
+# 'show log' cost grows faster than its size: on a KN-1010 the last 1000 lines
+# answer in about 1 s, the whole 4000-line buffer in about 15 s, and the
+# router answers one such request at a time. Every reader asks for a window
+# of the last lines (max-lines) instead of the whole buffer.
+LOG_MAX_LINES = 2000
+LOG_SEARCH_WINDOW = 2000
+EXTENDER_SEARCH_WINDOW = 1000
+LOG_SEARCH_NOTE = ("[!] Searched the last %d log lines only; older entries were not read."
+                   % LOG_SEARCH_WINDOW)
+
+
+def _lines_arg(value, default=50):
+    try:
+        return max(1, min(int(value), LOG_MAX_LINES))
+    except (TypeError, ValueError):
+        return default
+
+
+def _read_log(max_lines, timeout=30):
+    """The last max_lines router log entries, formatted, oldest first."""
+    result = rci({"show": {"log": {"max-lines": max_lines}}}, timeout=timeout)
     log_dict = _parse_log_dict(result)
-    entries = []
-    for k in sorted(log_dict.keys(), key=lambda x: int(x) if x.isdigit() else 0):
-        entries.append(_format_log_line(log_dict[k]))
+    return [_format_log_line(log_dict[k])
+            for k in sorted(log_dict.keys(), key=lambda x: int(x) if x.isdigit() else 0)]
+
+
+def _search_window_note(window, since=None):
+    """LOG_SEARCH_NOTE when a full search window may have cut off matching
+    entries: the window came back full and, with since, its earliest entry is
+    later than since. None otherwise."""
+    if len(window) < LOG_SEARCH_WINDOW:
+        return None
+    bound = _parse_bound(since)
+    if bound:
+        earliest = next((ts for ts in (_line_ts(l) for l in window) if ts), None)
+        if earliest is not None and earliest <= bound:
+            return None
+    return LOG_SEARCH_NOTE
+
+
+def tool_get_log(args):
+    lines = _lines_arg(args.get("lines", 50))
+    filter_text = args.get("filter", "")
+    since, until = args.get("since"), args.get("until")
+    searching = bool(filter_text or since or until)
+    entries = _read_log(LOG_SEARCH_WINDOW if searching else lines)
+    window_note = _search_window_note(entries, since) if searching else None
     if filter_text:
         entries = [l for l in entries if filter_text.lower() in l.lower()]
-    entries = _log_time_window(entries, args.get("since"), args.get("until"))
+    entries = _log_time_window(entries, since, until)
     entries = entries[-lines:]
     notice = pre_ntp_notice(entries)
     if notice:
         entries = [notice] + entries
+    if window_note:
+        entries = [window_note] + entries
     return "\n".join(entries)
 
 
 def tool_get_log_by_device(args):
     device = args.get("device", "").strip().lower()
-    lines = args.get("lines", 50)
+    lines = _lines_arg(args.get("lines", 50))
     if not device:
         return "Error: device required (MAC, IP or name)"
 
@@ -108,16 +150,13 @@ def tool_get_log_by_device(args):
             search_terms.update([mac, ip, name_val, hostname])
     search_terms = {t for t in search_terms if t}
 
-    result = rci({"show": {"log": {}}}, timeout=30)
-    log_dict = _parse_log_dict(result)
-    entries = []
-    for k in sorted(log_dict.keys(), key=lambda x: int(x) if x.isdigit() else 0):
-        line = _format_log_line(log_dict[k])
-        if any(t in line.lower() for t in search_terms if t):
-            entries.append(line)
+    window = _read_log(LOG_SEARCH_WINDOW)
+    window_note = _search_window_note(window)
+    entries = [l for l in window if any(t in l.lower() for t in search_terms)]
+    out = [window_note] if window_note else []
     if not entries:
-        return f"No log entries found for device: {device}"
-    return "\n".join(entries[-lines:])
+        return "\n".join(out + [f"No log entries found for device: {device}"])
+    return "\n".join(out + entries[-lines:])
 
 
 def tool_get_wifi(args):
@@ -423,9 +462,14 @@ def tool_get_mesh_nodes(args):
 
 
 def tool_get_extender_log(args):
-    lines = args.get("lines", 50)
+    # Extenders are read over the network with a login of their own; the
+    # local RCI that spares the controller a password does not reach them.
+    if not core.PASS:
+        return "Reading extender logs needs the admin password: set KEENETIC_PASS in .env"
+    lines = _lines_arg(args.get("lines", 50))
     filter_text = args.get("filter", "")
     target_ip = args.get("extender_ip", "").strip()
+    window = EXTENDER_SEARCH_WINDOW if filter_text else lines
 
     extenders = _get_extender_hosts()
     if not extenders:
@@ -441,7 +485,7 @@ def tool_get_extender_log(args):
         ip = ext["ip"]
         name = ext["name"]
         try:
-            result = _rci_node(ip, {"show": {"log": {}}}, timeout=20)
+            result = _rci_node(ip, {"show": {"log": {"max-lines": window}}}, timeout=20)
             log_dict = _parse_log_dict(result)
             entries = []
             for k in sorted(log_dict.keys(), key=lambda x: int(x) if x.isdigit() else 0):

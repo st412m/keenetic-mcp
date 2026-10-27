@@ -4,8 +4,8 @@ Full reference for all 49 tools: what each one returns, and the rules the write 
 
 ## System monitoring
 
-- `get_system_info` — firmware version, uptime, CPU load, memory usage. Also returns an `mcp` block with `mcp_server_version`, `uptime_human` and `boot_time`, the exact reboot timestamp
-- `get_internet_status` — internet connection status and external IP address
+- `get_system_info` — the router itself: firmware, model, uptime, CPU load, memory usage. Also returns an `mcp` block with `mcp_server_version`, `uptime_human` and `boot_time`, the exact reboot timestamp. The internet connection is in `get_internet_status`
+- `get_internet_status` — internet connections that are up: address (the external IP), uptime, default-route flag, priority
 - `get_interfaces` — all network interfaces status and configuration
 - `get_traffic` — top clients by traffic with total rx/tx summary. Aggregates rx/tx from active clients and shows the top 10 by usage
 - `get_vpn_status` — status of all VPN interfaces (WireGuard, IPsec, L2TP, PPTP) with peer details
@@ -21,12 +21,12 @@ Full reference for all 49 tools: what each one returns, and the rules the write 
 
 - `get_clients` — all devices in the network with IP, MAC, signal, traffic and mesh node (controller/extender)
 - `get_unregistered_clients` — active devices not yet registered in the router (unknown devices)
-- `get_dhcp_leases` — devices with an active DHCP lease from the pool, including expiry time
+- `get_dhcp_leases` — devices holding a lease from the DHCP pool, with expiry time. Fixed reservations are not leases and are in `get_dhcp_static`
 - `get_dhcp_static` — static DHCP reservations (`ip dhcp host`). Complements `get_dhcp_leases`: a device with a fixed binding does not appear as a pool lease
 - `register_client` — register a device by MAC, assign a name and optionally a static IP
 - `update_client` — update name or static IP of a registered device
-- `block_client` — block a device by MAC address (works for both registered and unregistered devices)
-- `unblock_client` — unblock a previously blocked device by MAC address
+- `block_client` — block a device by MAC address. An unregistered device is registered as "Blocked Device" first. `unblock_client` undoes it
+- `unblock_client` — unblock a device blocked by `block_client`, by MAC address
 
 ### How client management works
 
@@ -43,7 +43,7 @@ Full reference for all 49 tools: what each one returns, and the rules the write 
 
 - `get_config` — the router's `running-config` with an optional case-insensitive regex filter. Secrets (`md5`, `nthash`, `psk`, `password`, `private-key`, long base64 keys) are masked unless `include_secrets: true`
 - `get_config_state` — parsed `show/last-change`: when the config was last touched (given both in MSK and UTC), which agent and user touched it, and the `checksum` — the only reliable signal that a save has actually landed on disk. The raw `fail-safe` block is included as-is, but its `unsaved` field must **not** be branched on: it can read `false` while a save is still in flight. Compare `checksum` across two calls instead
-- `diff_saved_config` — diffs `running-config` against `startup-config`, both fetched as CLI text from the `/ci/` endpoints (outside `/rci/` entirely). Answers "what is not saved right now": it reports a difference for as long as `checksum` still shows the old value, which is the whole save window. It is not a way to catch a specific just-made write, since a single MCP round trip rarely beats that window. `only_in_running` / `only_in_startup` are line lists; both empty means fully saved. The config's own service header (`! $$$ Agent / Last change / Md5 / Username`) shows up in the diff whenever the two sides differ at all; that is normal, not an artifact. Secrets are masked on both sides before comparing. Not wired into the write tools — call it on demand
+- `diff_saved_config` — diffs `running-config` against `startup-config`, both read as CLI text via RCI (`more running-config`, `more startup-config`). Answers "what is not saved right now": it reports a difference for as long as `checksum` still shows the old value, which is the whole save window. It is not a way to catch a specific just-made write, since a single MCP round trip rarely beats that window. `only_in_running` / `only_in_startup` are line lists; both empty means fully saved. The config's service header (lines starting with `! $$`: agent, last change) is not part of the diff. Interface names are compared regardless of running-config writing system names (`Bridge0`) and startup-config writing aliases (`Home`). Secrets are masked on both sides before comparing. Not wired into the write tools — call it on demand
 - `get_port_forwarding` — port forwarding / static NAT rules (`ip static`)
 - `get_firewall_rules` — access-lists with their entries, `ip firewall` settings and interface access-groups
 - `get_keendns_mappings` — KeenDNS / web application access mappings (`ip http proxy`) with their upstreams
@@ -57,9 +57,9 @@ Port forwarding, firewall rules, static DHCP bindings and KeenDNS mappings are n
 
 Every tool below takes `dry_run`, and **it defaults to `true`**: the tool returns the exact payload it would send and changes nothing. A real write is followed by `system configuration save`, without which a raw RCI write does not survive a reboot, and by a re-read of the affected branch, so the answer contains a before/after diff.
 
-- `set_port_forwarding` — create or update an `ip static` rule. The target is addressed by **MAC**, not IP: pass `to_host` as a MAC, or as the IP of a registered host, which is resolved. An IP the router does not know is refused. Supports `to_port`, `end_port` (ranges), `comment` and `enable`, the last being the per-rule `disable` flag
+- `set_port_forwarding` — create or update an `ip static` rule. The target is addressed by **MAC**, not IP: pass `to_host` as a MAC, or as the IP of a registered host, which is resolved. An IP the router does not know is refused. Supports `to_port`, `end_port` (ranges), `comment` and `enable`, the last being the per-rule `disable` flag. Protected ports — this server's own and those in `MCP_PROTECTED_PORTS` — are refused
 - `remove_port_forwarding` — delete a rule by `index` (from `get_port_forwarding`) or by `port`. Ambiguous matches are refused rather than guessed
-- `set_keendns_mapping` / `remove_keendns_mapping` — manage `ip http proxy` entries: name → upstream host:port, published on the ndns domain with ssl redirect
+- `set_keendns_mapping` / `remove_keendns_mapping` — manage `ip http proxy` entries: name → upstream host:port, published on the ndns domain with ssl redirect. Protected names — this server's own (`MCP_PROXY_NAME`) and those in `MCP_PROTECTED_PROXY_NAMES` — are refused
 - `set_dhcp_host` / `remove_dhcp_host` — manage `ip dhcp host` reservations. An IP already reserved for a different MAC is refused. The device *name* lives in the known-host tree — use `register_client` / `update_client` for that
 - `set_dns_host` / `remove_dns_host` — manage static DNS records (`ip host <domain> <address>`) served by the router's own DNS proxy. This is the LAN half of a split-horizon setup: public DNS sends a name to the WAN address, this record sends clients inside the network straight to the reverse proxy. `ip host` accepts several addresses for one name and round-robins them, so a name that already resolves elsewhere is refused rather than extended. Remove the old record first. Removal needs both name and address (the router's own `no ip host domain address` form), and the address is read from the config tree unless a name holds several. The documented ceiling of 64 records is checked before writing
 
@@ -71,7 +71,7 @@ Static DNS records live in two places that do not look alike: `ip host` in the c
 
 ### Protected objects
 
-The guards live in code, not in the tool descriptions. The server always protects itself, regardless of configuration and with no way to switch it off: its own port (`MCP_PORT`), the `127.0.0.1:<MCP_PORT>` upstream and the `keenetic-mcp` proxy name.
+The guards live in code, not in the tool descriptions. The server always protects itself, regardless of configuration and with no way to switch it off: its own port (`MCP_PORT`), the `127.0.0.1:<MCP_PORT>` upstream and its own proxy name (`MCP_PROXY_NAME`, default `keenetic-mcp`).
 
 Everything else goes in `.env`: `MCP_PROTECTED_PORTS`, `MCP_PROTECTED_PROXY_NAMES`, `MCP_PROTECTED_UPSTREAMS`. See [configuration.md](configuration.md#protected-objects) for the full rules.
 
@@ -121,11 +121,13 @@ Every other tool is read-only. The annotations are advice to the client, not a g
 
 ## Diagnostics
 
-- `get_log` — system log with timestamps, optional line count, text filter and time window (`since` / `until`, accepting `HH:MM`, `HH:MM:SS` or `Jul 24 08:00`)
-- `get_log_by_device` — system log filtered by device MAC address, IP address or name. Resolves a device name or IP to a MAC for more accurate log matching
+- `get_log` — system log with timestamps, optional line count (1–2000, default 50), text filter and time window (`since` / `until`, accepting `HH:MM`, `HH:MM:SS` or `Jul 24 08:00`). Without a filter or time window it reads exactly the last `lines` entries. With one it searches the last 2000 entries; when that window is full (and, with `since`, starts later than `since`), the answer begins with `[!] Searched the last 2000 log lines only; older entries were not read.`
+- `get_log_by_device` — log lines about one device. The given MAC, IP or name is expanded to all of that device's known MACs, IPs and names before matching. Searches the last 2000 entries, with the same note when that window is full. No time window; that is `get_log`
 - `run_ping` — ping a host directly from the router, returns latency and packet loss
 - `get_watch_status` — watcher state: rules file, per-rule poll interval, cooldown, seconds to the next poll, match/sent/failed counters and the last delivery error
 - `test_watch_rule` — render a watcher rule's outbound call with sample values (`dry_run` true by default) or actually send it, to prove the receiver is reachable from the router. Credentials in the rendered view are masked; the call itself uses the real values
+
+The router's log buffer holds about 4000 entries. Reading 2000 takes about 4 s, the whole buffer about 15 s, and the router answers one such request at a time; every tool reads a window of the last entries instead.
 
 ### Log timestamps after a reboot
 
@@ -136,7 +138,7 @@ A log line with no parsable timestamp inherits the timestamp of the line above i
 ## Mesh
 
 - `get_mesh_nodes` — Mesh Wi-Fi nodes: controller and extenders with firmware, uptime and connection speed
-- `get_extender_log` — system log directly from mesh extender(s); extenders are discovered automatically, optional filter by IP, line count and text. Each extender is authenticated independently with the same credentials as the controller; extenders come from the hotspot table, with no hardcoded IPs
+- `get_extender_log` — system log directly from mesh extender(s); extenders are discovered automatically, optional filter by IP, line count and text. Without a text filter it reads the last `lines` entries of each extender, with one it searches the last 1000. Each extender is logged into separately with `KEENETIC_USER` / `KEENETIC_PASS`, so this tool needs the password even when the controller is read through the local RCI; without it the tool says so. Extenders come from the hotspot table, with no hardcoded IPs
 
 Mesh extender clients are fully visible in `get_clients` and `get_wifi_stations`. Each device carries a `node` field (`controller` or `extender`) naming the mesh node it is connected to.
 
@@ -148,14 +150,14 @@ Mesh extender clients are fully visible in `get_clients` and `get_wifi_stations`
 ## Backups and management
 
 - `backup_config` — trigger a router config backup right now
-- `backup_mcp_config` — back up **this server's own** unversioned files (`.env`, `watch_rules.json`, the Entware init script) to the NAS. Runs synchronously and reports what happened, including a round-trip md5 check. See [backup.md](backup.md#backing-up-the-servers-own-configuration)
+- `backup_mcp_config` — back up **this server's own** files that no release restores (`.env`, `watch_rules.json`, the Entware init script) to the NAS. Runs synchronously and reports what happened, including a round-trip md5 check. See [backup.md](backup.md#backing-up-the-servers-own-configuration)
 - `list_backups` — list backup files already present on the NAS (`rsync --list-only`), which confirms the scheduled backups arrive
-- `dump_log` — snapshot the current router log and rsync it to the NAS backup path (RAM staging, no flash writes)
-- `reboot` — reboot the router
+- `dump_log` — snapshot the last 2000 router log entries and rsync them to the NAS backup path (RAM staging, no flash writes)
+- `reboot` — reboot the router. It takes effect at once and cannot be cancelled; the server is unreachable until the router has booted
 
 ## Security
 
-- `get_web_access` — web applications exposed to the internet via Keenetic DDNS, read from the generated nginx config. `get_keendns_mappings` shows the same thing from the other side (running-config); comparing the two catches stale entries
+- `get_web_access` — web applications published via KeenDNS as the router serves them now, read from the generated nginx config. `get_keendns_mappings` shows the configured mappings with their upstreams (running-config); comparing the two catches stale entries
 
 ## Links
 

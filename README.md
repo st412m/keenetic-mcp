@@ -16,7 +16,7 @@ MCP (Model Context Protocol) server for Keenetic routers. It runs directly on th
 | mipsel | KN-1010/1011, KN-1810, KN-1910, KN-2310, KN-3810 | Tested |
 | mips | KN-2410, KN-2510, KN-2010, KN-2110, KN-3610 | Should work, not tested |
 
-Tested on Keenetic Giga KN-1010 + KN-1011 (Mesh), KeeneticOS 5.1.5 (`5.01.C.5.0-0`), Entware `mipselsf`.
+Tested on Keenetic Giga KN-1010 + KN-1011 (Mesh), KeeneticOS 5.1.8 (`5.01.C.8.0-2`), Entware `mipselsf`.
 
 ## Installation
 
@@ -41,69 +41,47 @@ Default password: `keenetic`. Change it immediately:
 
     passwd
 
-### Step 3 — Install dependencies
+### Step 3 — Run the installer
 
-    opkg update
-    opkg install python3 git git-http nano curl rsync
+    opkg update && opkg install curl && curl -fsSL -o /tmp/km-install.sh https://raw.githubusercontent.com/st412m/keenetic-mcp/main/install.sh && sh /tmp/km-install.sh
 
-### Step 4 — Clone and configure
+The installer installs `python3` if it is missing, puts the latest release into `/opt/keenetic-mcp`, writes `.env` with a random `MCP_SECRET`, sets up autostart and starts the server. The router's admin password is not needed: the server talks to the router's local RCI on `127.0.0.1:79`.
 
-    cd /opt
-    git clone https://github.com/st412m/keenetic-mcp.git
-    cd keenetic-mcp
-    cp .env.example .env
-    nano .env
+It asks only what it cannot decide itself. Every question shows its default in brackets; Enter takes it.
 
-### Step 5 — Set up autostart
+- **Publish the server on the internet** — asked when KeenDNS is set up on the router. Yes publishes it as `https://keenetic-mcp.<your KeenDNS name>`, which is what claude.ai needs. Without KeenDNS the installer prints how to publish later
+- **Admin password for the extenders** — asked when mesh extenders are found. The password lets `get_extender_log` read their logs; Enter skips it
+- **Port** — asked only if 9584 is already taken
+- **Router address and admin password** — asked only if the router does not answer on its local RCI
 
-    cp init.d/S99keenetic-mcp /opt/etc/init.d/
-    chmod +x /opt/etc/init.d/S99keenetic-mcp
-    /opt/etc/init.d/S99keenetic-mcp start
+At the end it prints the LAN address and, if published, the internet address. Both carry the secret.
 
-Verify it is running:
+Options, a second copy next to the first, manual installation with git: [docs/installation.md](docs/installation.md).
 
-    /opt/etc/init.d/S99keenetic-mcp status
-    curl http://localhost:9584/YOUR_MCP_SECRET
-
-### Step 6 — Configure external HTTPS access
-
-In the Keenetic web interface go to Network Rules -> Domain name -> Web application access and click Add:
-
-- Name: `keenetic-mcp`
-- Internet access: Open access
-- Device: This Keenetic device
-- Protocol: HTTP
-- TCP Port: 9584
-
-### Step 7 — Connect to Claude
+### Step 4 — Connect to Claude
 
 See [Connecting to claude.ai](#connecting-to-claudeai).
 
 ### Updating
 
-    cd /opt/keenetic-mcp
-    git pull --ff-only
-    /opt/etc/init.d/S99keenetic-mcp restart
-    /opt/etc/init.d/S99keenetic-mcp status
-
-`.env` and `watch_rules.json` are gitignored, so a pull never touches credentials or rules. The autostart script is not updated by a pull of the working copy — after a release that changes it, copy it over again from `init.d/`. All three are what `backup_mcp_config` preserves.
+Run the command from Step 3 again. `.env` and `watch_rules.json` are kept, the autostart script is rewritten, and the previous version stays in `/opt/keenetic-mcp.prev`.
 
 After adding or removing tools, or after a release that changes tool titles or annotations, start a new chat: MCP clients cache `tools/list` for the lifetime of a session.
 
+### Uninstall
+
+    sh /opt/keenetic-mcp/install.sh --uninstall
+
 ## Configuration
 
-Settings live in `.env` next to `server.py`, read once at startup. The minimum:
-
-    KEENETIC_HOST=http://192.168.1.1
-    KEENETIC_USER=admin
-    KEENETIC_PASS=your_router_password
-    MCP_SECRET=some_random_secret_string
-    MCP_PORT=9584
+Settings live in `.env` next to `server.py`, read once at startup. The installer writes the few lines a server needs; everything else keeps its default until added. `.env.example` lists every setting.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `KEENETIC_HOST` / `KEENETIC_USER` / `KEENETIC_PASS` | `http://192.168.1.1`, `admin` | Router connection for RCI |
+| `KEENETIC_HOST` | `http://127.0.0.1:79` | Router RCI. The default is the router's local RCI, which needs no password |
+| `KEENETIC_USER` / `KEENETIC_PASS` | `admin`, empty | Only if the router asks for a password, or to read mesh extender logs |
 | `MCP_SECRET` / `MCP_PORT` | `changeme`, `9584` | Secret token in the URL path, and the listening port |
+| `MCP_PROXY_NAME` | `keenetic-mcp` | KeenDNS name this server is published under; always protected from the write tools |
 | `MCP_PROTECTED_PORTS` | empty | External ports the write tools must never forward or remove |
 | `MCP_PROTECTED_PROXY_NAMES` | empty | KeenDNS proxy names the write tools must never change |
 | `MCP_PROTECTED_UPSTREAMS` | empty | `host:port` upstreams the write tools must never point at |
@@ -119,15 +97,19 @@ Full reference, including the protected-object rules: [docs/configuration.md](do
 The watcher stays idle until it has rules. To turn it on, copy the example and edit it:
 
     cp watch_rules.example.json watch_rules.json
-    nano watch_rules.json
+    vi watch_rules.json
 
 ## Connecting to claude.ai
 
-After Step 6 the server is reachable at:
+The installer prints the internet address when it publishes the server via KeenDNS:
 
     https://keenetic-mcp.YOUR_DDNS.keenetic.link/YOUR_MCP_SECRET
 
-In Claude.ai go to Settings -> Integrations -> Add custom connector and paste that URL.
+In claude.ai go to Settings → Connectors → Add custom connector and paste that URL. To see the addresses again:
+
+    sh /opt/keenetic-mcp/install.sh --show-url
+
+With your own reverse proxy instead of KeenDNS, point it at `http://<router LAN address>:9584` and use its address with `/YOUR_MCP_SECRET` appended.
 
 ## Tools
 
@@ -151,12 +133,12 @@ Beyond MCP, the tools are also reachable as `GET /<MCP_SECRET>/tool/<name>?arg=v
 ## Limitations
 
 - The server is single-threaded: it handles one request at a time, so a polling loop blocks MCP calls. Keep poll intervals at 60 s or more
-- `get_log` allows the router 30 s to answer and typically takes around ten. `get_site_survey` and `get_channel_analysis` are also slow. None of them belong in a polling loop
+- `get_log` reads only the last `lines` entries, which is fast; with a filter or a time window it searches the last 2000 entries, about 4 s, and says so when older entries were not read. `get_site_survey` and `get_channel_analysis` are also slow. None of them belong in a polling loop
 - A write tool polls for up to 7 s waiting for the save to land on disk, then answers `pending` rather than claiming success
 - MCP clients cache `tools/list` for the lifetime of a session. A changed tool list, including changed titles or annotations, needs a new chat
 - The plain-HTTP route serves read-only tools only. State-changing tools return 403 unless allowlisted
 - The watcher keeps its state in `/tmp` (RAM), so a router reboot resets its baseline
-- `mips` architecture is untested. `mipsel` is tested on KeeneticOS 5.1.5; other firmware branches are not
+- `mips` architecture is untested. `mipsel` is tested on KeeneticOS 5.1.8; other firmware branches are not
 - Log timestamps from before NTP syncs are wrong. `get_log` flags them but a `since`/`until` window still matches them
 
 ## Troubleshooting
@@ -186,6 +168,6 @@ More symptoms: [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## Links
 
-- [docs/](docs/) — [configuration](docs/configuration.md), [tools](docs/tools.md), [HTTP API](docs/http-api.md), [watcher](docs/watcher.md), [backups](docs/backup.md), [troubleshooting](docs/troubleshooting.md), [internals](docs/internals.md)
+- [docs/](docs/) — [installation](docs/installation.md), [configuration](docs/configuration.md), [tools](docs/tools.md), [HTTP API](docs/http-api.md), [watcher](docs/watcher.md), [backups](docs/backup.md), [troubleshooting](docs/troubleshooting.md), [internals](docs/internals.md)
 - [CHANGELOG.md](CHANGELOG.md) — version history
 - [LICENSE](LICENSE) — MIT

@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import core
-from core import _ci_get, _rci_get, rci
+from core import _rci_get, rci
 from helpers import _config_blocks, _config_lines, _get_hotspot_hosts, _intent_error, _mask_secrets, _rci_errors, _rci_statuses, _running_config_lines, _save_config
 
 
@@ -70,10 +70,11 @@ def _guard_port(port, what):
     if not 1 <= port_i <= 65535:
         raise GuardError("port %s is out of range" % port)
     if port_i in core.PROTECTED_PORTS:
+        why = ("it is this server's own port" if port_i == core.PORT
+               else "it is listed in MCP_PROTECTED_PORTS")
         raise GuardError(
-            "port %s is protected (%s): it serves keenetic-mcp or another MCP "
-            "endpoint. Change it by hand in the web UI if you really mean to."
-            % (port_i, what))
+            "port %s is protected (%s): %s. Change it by hand in the web UI "
+            "if you really mean to." % (port_i, what, why))
     return str(port_i)
 
 
@@ -81,10 +82,15 @@ def _guard_proxy_name(name):
     name = str(name or "").strip()
     if not name:
         raise GuardError("proxy name is required")
+    if name.lower() == core.PROXY_NAME.lower():
+        raise GuardError(
+            "KeenDNS mapping '%s' is this server's own - removing or repointing "
+            "it would cut the channel this server is reached through. Web UI "
+            "only." % name)
     if name.lower() in core.PROTECTED_PROXY_NAMES:
         raise GuardError(
-            "KeenDNS mapping '%s' is protected - removing or repointing it would "
-            "cut the channel this server is reached through. Web UI only." % name)
+            "KeenDNS mapping '%s' is protected: it is listed in "
+            "MCP_PROTECTED_PROXY_NAMES. Web UI only." % name)
     return name
 
 
@@ -286,33 +292,94 @@ def tool_get_config_state(args):
     }, ensure_ascii=False, indent=2)
 
 
+# Service header lines the router puts at the top of a config text
+# ('! $$ Agent: ...', '! $$ Last change: ...'). They describe the save, not
+# the config, and differ between running and startup whenever anything does.
+CONFIG_HEADER_PREFIX = "! $$"
+
+
+def _more_config(name):
+    """Config text as a list of lines, via the CLI 'more' command over RCI:
+    [{"parse": "more <name>"}] answers [{"parse": {"message": [lines]}}]."""
+    result = rci([{"parse": "more %s" % name}], timeout=15)
+    try:
+        lines = result[0]["parse"]["message"]
+    except (LookupError, TypeError):
+        raise ValueError("unexpected answer to 'more %s': %.200s" % (name, result))
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    if not isinstance(lines, list):
+        raise ValueError("unexpected answer to 'more %s': %.200s" % (name, result))
+    return [str(l) for l in lines if not str(l).startswith(CONFIG_HEADER_PREFIX)]
+
+
+def _interface_aliases():
+    """{alias: id} for every interface whose 'interface-name' differs from its
+    id (Home -> Bridge0), from show/interface."""
+    result = rci({"show": {"interface": {}}})
+    interfaces = result.get("show", {}).get("interface") if isinstance(result, dict) else None
+    if not isinstance(interfaces, dict):
+        raise ValueError("unexpected answer to show interface: %.200s" % result)
+    aliases = {}
+    for iface_id, data in interfaces.items():
+        name = data.get("interface-name") if isinstance(data, dict) else None
+        if isinstance(name, str) and name and name != iface_id:
+            aliases[name] = iface_id
+    return aliases
+
+
+def _unalias_interfaces(line, aliases):
+    """The line with every whole space-separated token equal to an interface
+    alias replaced by the interface id; indentation kept. running-config names
+    interfaces by id, startup-config by alias."""
+    body = line.lstrip(" ")
+    indent = line[:len(line) - len(body)]
+    return indent + " ".join(aliases.get(token, token) for token in body.split(" "))
+
+
 def tool_diff_saved_config(args):
-    """Diff running-config against startup-config, both fetched as CLI text
-    from the /ci/ endpoints (outside /rci/ entirely) - a direct, checksum-
+    """Diff running-config against startup-config, both read as CLI text via
+    RCI ('more running-config' / 'more startup-config') - a direct, checksum-
     independent answer to "what is not saved yet": a non-empty
     only_in_running means the running config has lines startup-config does
     not have (unsaved change); only_in_startup is the mirror case (rare -
-    usually means something reverted since the last save).
+    usually means something reverted since the last save). The service header
+    ('! $$ ...') is dropped from both sides.
 
-    Not wired into _commit: two ~12 KB text fetches per write is too much
+    running-config names interfaces by id (Bridge0), startup-config by alias
+    (Home). Both sides are compared with aliases replaced by ids, the same
+    function on each side, and reported in their own original spelling.
+
+    Not wired into _commit: two ~30 KB text fetches per write is too much
     for a single-threaded server on every call, so this is opt-in. Secrets
     are masked on BOTH sides before comparing - comparing a masked line
     against an unmasked one would report every secret-bearing line as
     changed, saved or not.
     """
     try:
-        running = _ci_get("running-config.txt")
-        startup = _ci_get("startup-config.txt")
+        running = _more_config("running-config")
+        startup = _more_config("startup-config")
     except Exception as e:
-        return "Error reading /ci/running-config.txt or /ci/startup-config.txt: %s" % e
-    running_lines = _mask_secrets(running.splitlines())
-    startup_lines = _mask_secrets(startup.splitlines())
-    startup_set = set(startup_lines)
-    running_set = set(running_lines)
-    return json.dumps({
-        "only_in_running": [l for l in running_lines if l not in startup_set],
-        "only_in_startup": [l for l in startup_lines if l not in running_set],
-    }, ensure_ascii=False, indent=2)
+        return "Error reading running-config or startup-config: %s" % e
+    running_lines = _mask_secrets(running)
+    startup_lines = _mask_secrets(startup)
+    note = None
+    try:
+        aliases = _interface_aliases()
+    except Exception as e:
+        aliases = {}
+        note = "interface names not normalized: %s" % e
+    running_keys = [_unalias_interfaces(l, aliases) for l in running_lines]
+    startup_keys = [_unalias_interfaces(l, aliases) for l in startup_lines]
+    startup_set = set(startup_keys)
+    running_set = set(running_keys)
+    out = {
+        "only_in_running": [l for l, k in zip(running_lines, running_keys) if k not in startup_set],
+        "only_in_startup": [l for l, k in zip(startup_lines, startup_keys) if k not in running_set],
+    }
+    if note:
+        out["note"] = note
+    return json.dumps(out, ensure_ascii=False, indent=2)
 
 
 def tool_get_port_forwarding(args):
@@ -445,6 +512,18 @@ def tool_remove_port_forwarding(args):
                    "index", None, _probe)
 
 
+def keendns_entry(host, port, proto="http", level="public"):
+    """Body of one 'ip http proxy <name>' entry: upstream, published on the
+    ndns domain with ssl redirect. No router access, no guards - the installer
+    builds its own mapping with it."""
+    return {
+        "upstream": {"proto": proto, "upstream": host, "port": port},
+        "domain": {"ndns": True},
+        "ssl": {"redirect": True},
+        "security-level": {level: True},
+    }
+
+
 def tool_set_keendns_mapping(args):
     try:
         name = _guard_proxy_name(args.get("name"))
@@ -462,12 +541,7 @@ def tool_set_keendns_mapping(args):
     except GuardError as e:
         return "Refused: %s" % e
 
-    entry = {
-        "upstream": {"proto": proto, "upstream": host, "port": port},
-        "domain": {"ndns": True},
-        "ssl": {"redirect": True},
-        "security-level": {level: True},
-    }
+    entry = keendns_entry(host, port, proto, level)
 
     def _probe(after):
         mapping = after.get(name) if isinstance(after, dict) else None

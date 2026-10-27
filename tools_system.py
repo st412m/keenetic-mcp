@@ -315,7 +315,7 @@ def dump_log_to_nas(timeout=12):
         syslog("WARNING: log dump skipped, NAS rsync not configured")
         return False
     try:
-        log_text = tool_get_log({"lines": 2000})
+        log_text = tool_get_log({"lines": 2000})   # show log max-lines 2000, 30 s
     except Exception as e:
         syslog(f"ERROR: log dump failed to fetch log: {e}")
         return False

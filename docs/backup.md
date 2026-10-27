@@ -16,7 +16,7 @@ To enable, add to `.env`:
 ```
 BACKUP_ENABLED=true
 BACKUP_SCHEDULE=0 11 * * 0
-BACKUP_RSYNC_HOST=192.168.1.2
+BACKUP_RSYNC_HOST=192.0.2.20
 BACKUP_RSYNC_USER=admin
 BACKUP_RSYNC_KEY=/opt/etc/keenetic-backup-rsa
 BACKUP_RSYNC_PATH=/share/backups/keenetic
@@ -36,6 +36,8 @@ Standard cron: `minute hour day month weekday`.
 
 ### rsync setup
 
+The installer does not install rsync; a backup to an rsync destination needs `opkg install rsync` first.
+
 Install rsync and set up SSH key authentication:
 
 ```bash
@@ -48,13 +50,13 @@ Trigger a backup manually at any time with `backup_config`, and verify that file
 
 ## Backing up the server's own configuration
 
-A router config backup does not save this server. Three files are restored by neither `git pull` nor the router's own backup:
+A router config backup does not save this server. Three files are restored by neither a reinstall, `git pull` nor the router's own backup:
 
-| File | Why git cannot restore it |
+| File | Why a reinstall does not restore it |
 |---|---|
-| `.env` | gitignored — it holds the router password and tokens |
-| `watch_rules.json` | gitignored — the example file is the one under version control |
-| `/opt/etc/init.d/S99keenetic-mcp` | installed by hand; a pull of the working copy never touches the installed copy |
+| `.env` | written once at installation — it holds the secret, and the router password if one is set |
+| `watch_rules.json` | your own rules; the release ships only `watch_rules.example.json` |
+| `/opt/etc/init.d/S99keenetic-mcp` | written by the installer on every installation and update. On a git installation it is copied by hand, and `git pull` never touches the installed copy |
 
 They ride along with the router config on the same schedule. With an rsync destination set, `BACKUP_MCP_CONFIG` defaults to true and no further configuration is needed.
 

@@ -2,26 +2,31 @@
 #
 # S99keenetic-mcp - Entware init script for keenetic-mcp
 #
-# Changes vs the previous version:
-#   * stop/restart kill orphaned server processes, not just the pid stored in
-#     the pid-file. Rebinding /opt (or any second rc.unslung run) calls start
-#     again: a new server.py is spawned and the pid-file is overwritten, while
-#     the previous process survives - python keeps its inode across the
-#     unmount and keeps holding the socket. The new instance then dies with
-#     "OSError: [Errno 125] Address already in use" and the port keeps being
-#     served by the OLD version. Killing by pid-file alone can never fix that.
-#   * start is self-healing: it kills whatever is already running first.
-#   * output goes to /tmp/keenetic-mcp.log (tmpfs/RAM, never the USB flash),
-#     truncated at LOG_MAX so it cannot eat /tmp.
-#   * python3 -u - without it stdout is block-buffered and a crash takes the
-#     traceback with it.
-#   * new "status" command: live instances + listening socket.
+# Usage: S99<name> {start|stop|restart|status}
+#
+# NAME and PORT are the only per-copy settings; the installer rewrites these
+# two lines. The server path, pid-file and log follow from NAME, so copies
+# with different names share nothing.
+#
+#   * start kills whatever copy of this server is already running, then starts
+#     python3 -u (unbuffered: a crash keeps its traceback in the log). The
+#     server ignores SIGHUP and reads stdin from /dev/null, so it does not
+#     depend on the terminal it was started from.
+#   * stop and restart kill every python process whose command line contains
+#     the server path, not only the pid in the pid-file: a second rc.unslung
+#     run (e.g. after rebinding /opt) leaves the previous process alive and
+#     holding the port.
+#   * output goes to $LOGFILE in /tmp (RAM, never the USB flash), truncated
+#     at LOG_MAX.
+#   * status lists live instances and the listening socket.
 
-SERVER="/opt/keenetic-mcp/server.py"
-PIDFILE="/tmp/keenetic-mcp.pid"
-LOGFILE="/tmp/keenetic-mcp.log"
-LOG_MAX=262144                          # 256 KB - /tmp is RAM
+NAME="keenetic-mcp"
 PORT=9584
+
+SERVER="/opt/$NAME/server.py"
+PIDFILE="/tmp/$NAME.pid"
+LOGFILE="/tmp/$NAME.log"
+LOG_MAX=262144                          # 256 KB - /tmp is RAM
 
 # Read /proc directly instead of parsing ps: busybox ps and procps ps disagree
 # about what a bare "ps" lists (own tty vs everything), /proc does not.
@@ -71,9 +76,9 @@ rotate_log() {
 do_start() {
     kill_all                            # never leave a second instance behind
     rotate_log
-    python3 -u "$SERVER" >> "$LOGFILE" 2>&1 &
+    ( trap '' HUP; exec python3 -u "$SERVER" >> "$LOGFILE" 2>&1 < /dev/null ) &
     echo $! > "$PIDFILE"
-    echo "Keenetic MCP started (pid $(cat "$PIDFILE" 2>/dev/null), log $LOGFILE)"
+    echo "$NAME started (pid $(cat "$PIDFILE" 2>/dev/null), log $LOGFILE)"
 }
 
 case "$1" in
@@ -82,7 +87,7 @@ case "$1" in
         ;;
     stop)
         kill_all
-        echo "Keenetic MCP stopped"
+        echo "$NAME stopped"
         ;;
     restart)
         # No re-exec of "$0": rc.unslung may call this script by a relative

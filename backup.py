@@ -1,6 +1,5 @@
 import json
 import hashlib
-import urllib.request
 import os
 import shutil
 import subprocess
@@ -9,7 +8,6 @@ import time
 from datetime import datetime
 
 import core
-from core import auth
 
 
 def syslog(message):
@@ -52,17 +50,9 @@ def cron_matches(schedule, now):
 
 
 def fetch_running_config():
-    # Under core.rci_lock: this reads core.session_cookie right after auth(),
-    # and since 2.7.0 the watcher thread can be re-authenticating in parallel.
-    with core.rci_lock:
-        auth()
-        req = urllib.request.Request(
-            f"{core.HOST}/rci/show/running-config",
-            headers={"Cookie": core.session_cookie or ""},
-            method="GET"
-        )
-        resp = urllib.request.urlopen(req, timeout=15)
-        data = resp.read().decode()
+    # core._rci_get: under core.rci_lock, logs in only when the router asks
+    # for it, and retries once after a 401.
+    data = core._rci_get("show/running-config", timeout=15)
     if not data or len(data) < 100:
         raise ValueError(f"Config response too short: {len(data)} bytes")
     return data
@@ -106,33 +96,25 @@ def rsync_to_remote(local_file, filename, timeout=60):
 
 
 # --------------------------------------------------------------------------
-# The unversioned set (2.7.3)
+# The server's own files
 #
-# Three files that no `git pull` can bring back: .env and watch_rules.json are
-# in .gitignore, and S99keenetic-mcp is hand-edited on the flash drive. Until
-# now they were copied to the NAS by hand, so the survival of the watcher's
-# configuration rested on someone remembering four commands. On 2026-08-19 the
-# QNAP volume was rebuilt and both manual sets (06.08 and 09.08) died with it;
-# they survived only because a copy happened to be sitting on a desktop.
+# The set: .env, watch_rules.json (path from MCP_WATCH_RULES) and the init
+# script (BACKUP_MCP_INIT). Neither a release nor a `git pull` restores them.
+# A missing file is skipped with a warning.
 #
-# Storage scheme, decided 2026-08-20: a mirror directory that always holds the
-# current state, plus a dated snapshot written ONLY when the content changed.
-# The set changes about four times a year, so this leaves single-digit
-# directories instead of 52, and history is kept where it matters - a corrupted
-# file is itself a change, so it creates its own snapshot and the last good
-# state stays in the previous one.
+# Destination, over rsync: <BACKUP_RSYNC_PATH>/mcp-config/, a mirror rewritten
+# on every run, plus <BACKUP_RSYNC_PATH>/mcp-config-YYYY-MM-DD/, a snapshot
+# written only when the content changed (a second change on the same day gets
+# a _HHMMSS suffix). Staging is in /tmp (RAM); nothing is written to the USB
+# stick.
 #
-# Change detection reads manifest.json out of the mirror on the NAS. No state
-# file on the stick (this project does not write to flash on a timer), and no
-# parsing of --itemize-changes: after the 2026-08-19 restore all three files
-# carry an mtime of 22:47 on the NAS because a `cp` ran without -p, so an
-# mtime-based comparison would fire on identical content. The manifest also
-# records the true mtime and mode, so the transport can no longer silently
-# lose that the way plain `cp` did.
+# Change detection: manifest.json in the mirror holds md5, size, mode and
+# mtime of each file; the md5 values of the staged set are compared with the
+# ones read back from the NAS. mtimes are recorded but not compared. After
+# sending, the mirror is read back and md5-checked.
 #
-# Nothing here deletes anything on the NAS. Rotation would mean handing a
-# delete primitive to the process that exists to preserve things; at a handful
-# of directories per year it is not worth that.
+# Not in the set: the rsync private key (BACKUP_RSYNC_KEY). Nothing on the NAS
+# is ever deleted.
 # --------------------------------------------------------------------------
 
 MCP_CONFIG_DIR = "mcp-config"
@@ -283,7 +265,7 @@ def _cleanup(*paths):
 
 
 def backup_mcp_config(verify=True, timeout=90):
-    """Back up the set that git cannot restore. Returns a result dict; never
+    """Back up the set no release or git pull restores. Returns a result dict; never
     raises, because the weekly scheduler calls it in the same thread as the
     config backup."""
     result = {

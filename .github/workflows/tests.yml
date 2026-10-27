@@ -14,3 +14,8 @@ jobs:
           python-version: "3.13"
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
+      - name: Check shell scripts
+        run: |
+          shellcheck install.sh init.d/S99keenetic-mcp
+          sh -n install.sh
+          sh -n init.d/S99keenetic-mcp

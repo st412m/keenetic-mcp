@@ -102,13 +102,11 @@ IP_RE = re.compile(
 # Explicit, named allow-list of example addresses that already live in the
 # repo's own docs and example files - not a wider range, the same principle
 # as MAC_EXCEPTIONS. 192.168.1.1 is the default Keenetic LAN address and the
-# most common router example; the rest are addresses the README's watcher /
-# Home Assistant examples actually use.
+# most common router example; other examples use the documentation ranges
+# (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24), which are not private and
+# need no entry here.
 IP_EXCEPTIONS = {
     "192.168.1.1",
-    "192.168.1.2",
-    "192.168.1.41",
-    "192.168.1.54",
     "192.168.1.255",
 }
 

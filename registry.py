@@ -2,6 +2,7 @@ from tools_config import tool_diff_saved_config, tool_get_config, tool_get_confi
 from tools_network import tool_get_channel_analysis, tool_get_clients, tool_get_dhcp_leases, tool_get_extender_log, tool_get_interfaces, tool_get_internet_status, tool_get_log, tool_get_log_by_device, tool_get_mesh_nodes, tool_get_site_survey, tool_get_traffic, tool_get_unregistered_clients, tool_get_vpn_status, tool_get_web_access, tool_get_wifi, tool_get_wifi_stations, tool_get_dns_proxy
 from tools_system import tool_backup_config, tool_backup_mcp_config, tool_block_client, tool_dump_log, tool_get_media, tool_get_opkg_status, tool_get_system_info, tool_list_backups, tool_reboot, tool_register_client, tool_run_ping, tool_unblock_client, tool_update_client, tool_get_schedule
 from toolmeta import meta
+import core
 
 
 WRITE_TOOLS = {
@@ -13,7 +14,7 @@ WRITE_TOOLS = {
             "registered host (it is resolved, and refused if unknown). dry_run is "
             "TRUE by default - it returns the payload without sending it. A real "
             "write is saved to startup-config and verified by re-reading the tree. "
-            "Ports serving MCP endpoints are refused in code."
+            "Protected ports (this server's own and MCP_PROTECTED_PORTS) are refused in code."
         ),
         "inputSchema": {"type": "object", "properties": {
             "port": {"type": "integer", "description": "External port"},
@@ -33,7 +34,7 @@ WRITE_TOOLS = {
         "description": (
             "Delete a port forwarding rule, selected by index (from "
             "get_port_forwarding) or by port. Refuses ambiguous matches and "
-            "protected ports. dry_run is TRUE by default."
+            "protected ports. dry_run is TRUE by default. Re-create with set_port_forwarding."
         ),
         "inputSchema": {"type": "object", "properties": {
             "index": {"type": "string", "description": "Rule index hash"},
@@ -48,8 +49,8 @@ WRITE_TOOLS = {
         "description": (
             "Create or update a KeenDNS web-access mapping ('ip http proxy'): "
             "name -> upstream host:port, published on the ndns domain with ssl "
-            "redirect. Protected names (the MCP servers and Home Assistant) are "
-            "refused in code. dry_run is TRUE by default."
+            "redirect. Protected names (this server's own and MCP_PROTECTED_PROXY_NAMES) "
+            "are refused in code. dry_run is TRUE by default."
         ),
         "inputSchema": {"type": "object", "properties": {
             "name": {"type": "string", "description": "Subdomain label, e.g. 'grafana'"},
@@ -63,7 +64,7 @@ WRITE_TOOLS = {
     },
     "remove_keendns_mapping": {
         **meta("Remove KeenDNS mapping", read_only=False, destructive=True, idempotent=True, open_world=False),
-        "description": "Delete a KeenDNS mapping by name. Protected names are refused. dry_run is TRUE by default.",
+        "description": "Delete a KeenDNS mapping by name. Protected names are refused. dry_run is TRUE by default. Re-create with set_keendns_mapping.",
         "inputSchema": {"type": "object", "properties": {
             "name": {"type": "string", "description": "Mapping name"},
             "dry_run": {"type": "boolean", "description": "Default true"},
@@ -87,7 +88,7 @@ WRITE_TOOLS = {
     },
     "remove_dhcp_host": {
         **meta("Remove static DHCP reservation", read_only=False, destructive=True, idempotent=True, open_world=False),
-        "description": "Delete a static DHCP reservation by MAC. dry_run is TRUE by default.",
+        "description": "Delete a static DHCP reservation by MAC. dry_run is TRUE by default. Re-create with set_dhcp_host.",
         "inputSchema": {"type": "object", "properties": {
             "mac": {"type": "string", "description": "MAC address"},
             "dry_run": {"type": "boolean", "description": "Default true"},
@@ -119,7 +120,8 @@ WRITE_TOOLS = {
             "Delete a static DNS record ('no ip host <domain> <address>'). The "
             "address is looked up in the config tree, because the router's removal "
             "form needs both the name and the address; pass it explicitly only to "
-            "disambiguate a name that holds several. dry_run is TRUE by default."
+            "disambiguate a name that holds several. dry_run is TRUE by default. "
+            "Re-create with set_dns_host."
         ),
         "inputSchema": {"type": "object", "properties": {
             "domain": {"type": "string", "description": "Domain name to remove"},
@@ -134,7 +136,7 @@ WRITE_TOOLS = {
 TOOLS = {
     "get_system_info": {
         **meta("Get system info", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Get router system info: version, uptime, CPU, memory",
+        "description": "Router firmware, model, uptime, CPU load and memory, plus this server's version and boot time. Internet connection and external IP are in get_internet_status.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_system_info,
     },
@@ -152,7 +154,7 @@ TOOLS = {
     },
     "get_dhcp_leases": {
         **meta("List DHCP leases", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Get list of devices with active DHCP leases including expiry time",
+        "description": "Devices holding a lease from the DHCP pool, with expiry time. Fixed reservations are not leases: see get_dhcp_static.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_dhcp_leases,
     },
@@ -164,7 +166,7 @@ TOOLS = {
     },
     "get_log": {
         **meta("Read router log", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Get system log entries with timestamps. Supports an optional time window via since/until ('HH:MM', 'HH:MM:SS' or 'Jul 24 08:00').",
+        "description": "Get system log entries with timestamps. Supports an optional time window via since/until ('HH:MM', 'HH:MM:SS' or 'Jul 24 08:00'). For lines about one device (by MAC, IP or name) use get_log_by_device.",
         "inputSchema": {"type": "object", "properties": {
             "lines": {"type": "integer", "description": "Number of lines (default 50)"},
             "filter": {"type": "string", "description": "Filter text to search in log lines"}, "since": {"type": "string", "description": "Only entries at or after this time"}, "until": {"type": "string", "description": "Only entries at or before this time"}}},
@@ -172,7 +174,7 @@ TOOLS = {
     },
     "get_log_by_device": {
         **meta("Read log by device", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Get system log entries filtered by device MAC address, IP address or name",
+        "description": "Router log lines about one device: the given MAC, IP or name is expanded to all of that device's known MACs, IPs and names. No time window; for the whole log or since/until use get_log.",
         "inputSchema": {"type": "object", "properties": {
             "device": {"type": "string", "description": "MAC address, IP address or device name"},
             "lines": {"type": "integer", "description": "Number of lines (default 50)"},
@@ -199,7 +201,7 @@ TOOLS = {
     },
     "get_internet_status": {
         **meta("Get internet status", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Get internet connection status and external IP",
+        "description": "Internet connections that are up: address (the external IP), uptime, default-route flag, priority. Firmware, load and uptime of the router itself are in get_system_info.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_internet_status,
     },
@@ -223,7 +225,7 @@ TOOLS = {
     },
     "get_web_access": {
         **meta("List published web apps", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Get list of web applications exposed to the internet via Keenetic DDNS",
+        "description": "Web apps published via KeenDNS as the router serves them now (generated nginx config). Configured mappings with their upstreams are in get_keendns_mappings.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_web_access,
     },
@@ -258,7 +260,7 @@ TOOLS = {
     },
     "block_client": {
         **meta("Block client", read_only=False, destructive=True, idempotent=True, open_world=False),
-        "description": "Block a registered client by MAC address",
+        "description": "Block a device by MAC address. An unregistered device is registered as 'Blocked Device' first. Undo with unblock_client.",
         "inputSchema": {"type": "object", "properties": {
             "mac": {"type": "string", "description": "MAC address to block, e.g. aa:bb:cc:dd:ee:ff"},
         }, "required": ["mac"]},
@@ -266,7 +268,7 @@ TOOLS = {
     },
     "unblock_client": {
         **meta("Unblock client", read_only=False, destructive=True, idempotent=True, open_world=False),
-        "description": "Unblock a previously blocked client by MAC address",
+        "description": "Unblock a device blocked by block_client, by MAC address.",
         "inputSchema": {"type": "object", "properties": {
             "mac": {"type": "string", "description": "MAC address to unblock, e.g. aa:bb:cc:dd:ee:ff"},
         }, "required": ["mac"]},
@@ -290,7 +292,7 @@ TOOLS = {
     },
     "reboot": {
         **meta("Reboot router", read_only=False, destructive=True, idempotent=False, open_world=False),
-        "description": "Reboot the router",
+        "description": "Reboot the router. Takes effect at once and cannot be cancelled; this server is unreachable until the router has booted.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_reboot,
     },
@@ -303,8 +305,8 @@ TOOLS = {
     "backup_mcp_config": {
         **meta("Back up MCP config files", read_only=False, destructive=True, idempotent=True, open_world=False),
         "description": (
-            "Back up the keenetic-mcp files that git cannot restore (.env, "
-            "watch_rules.json, the Entware init script) to the NAS. Refreshes "
+            "Back up this server's own files that no release or git pull "
+            "restores (.env, watch_rules.json, the Entware init script) to the NAS. Refreshes "
             "the mcp-config/ mirror every run and writes a dated snapshot only "
             "when the content changed. Runs synchronously and reports what "
             "happened, including a round-trip md5 check of the mirror. Staging "
@@ -378,9 +380,8 @@ TOOLS = {
     "diff_saved_config": {
         **meta("Diff unsaved config", read_only=True, destructive=False, idempotent=True, open_world=False),
         "description": (
-            "Diff running-config against startup-config as CLI text (the "
-            "/ci/ endpoints, outside /rci/) - a direct, checksum-independent "
-            "answer to 'what is not saved yet'. Returns only_in_running and "
+            "Diff running-config against startup-config, both read via RCI "
+            "- a direct, checksum-independent answer to 'what is not saved yet'. Returns only_in_running and "
             "only_in_startup line lists; both empty means fully saved. "
             "Secrets are masked on both sides before comparing. Not wired "
             "into the write tools - call it on demand, not after every write."
@@ -461,5 +462,8 @@ TOOLS.update(WRITE_TOOLS)
 def call_tool(name, args):
     tool = TOOLS.get(name)
     if tool:
-        return tool["fn"](args)
+        try:
+            return tool["fn"](args)
+        except core.RouterAuthError as e:
+            return str(e)
     return f"Unknown tool: {name}"

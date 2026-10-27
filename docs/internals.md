@@ -8,7 +8,7 @@ The server is a set of flat modules in the repository root. It is not a Python p
 
 | Module | Contents |
 |---|---|
-| `core.py` | `.env` loading, router authentication, the RCI client, and all mutable state (session cookie, protected-object sets) |
+| `core.py` | `.env` loading, router authentication, the RCI client, and all mutable state (session cookie, the "no login needed" flag, protected-object sets) |
 | `backup.py` | The config-backup scheduler and rsync, plus the backup of the server's own unversioned files |
 | `helpers.py` | running-config parsing, secret masking, log formatting, `_save_config` |
 | `tools_network.py` | Read tools for clients, WiFi, interfaces, logs, VPN, DNS proxy, mesh |
@@ -19,8 +19,13 @@ The server is a set of flat modules in the repository root. It is not a Python p
 | `http_tools.py` | The plain-HTTP access policy and query-string argument coercion, kept out of the registry and the tool modules |
 | `watcher.py` | The event watcher: rule loading, log and RCI polling, deduplication, templating and the outbound call |
 | `server.py` | The HTTP / MCP transport and entry point |
+| `install.sh` | Installer bootstrap, POSIX `sh` for busybox ash: checks Entware, installs `python3`, stages a release (or `--from-dir`) in `/opt/<name>.new` and starts `installer.py` from it |
+| `installer.py` | Install, update, uninstall, `--show-url`, `--publish`. Uses `core` for RCI and `tools_config.keendns_entry()` for the KeenDNS mapping, so its request body is the one `set_keendns_mapping` writes |
+| `init.d/S99keenetic-mcp` | Entware init script. `NAME` and `PORT` at the top are the only per-copy lines; the installer rewrites them |
 | `tools/scan_repo_secrets.py` | Repository secret scan, run by the `scan.yml` GitHub Actions workflow |
-| `tests/` | `unittest` tests for the tool annotations and the MCP transport, run by the `tests.yml` workflow. They import the modules without a router or network: `python -m unittest discover -s tests -v` |
+| `tests/` | `unittest` tests for the tool annotations, the MCP transport, router login and the installer, run by the `tests.yml` workflow, which also runs `shellcheck` and `sh -n` on the two shell scripts. The tests import the modules without a router or network: `python -m unittest discover -s tests -v` |
+
+`install.sh` is always taken from `main`, `installer.py` from the release being installed. The interface between them is fixed: `--mode install|update|uninstall|show-url|publish`, `--target`, `--staged`, `--name`, `--port`, `--yes`, `--local`. `tests/` and `.github/` are `export-ignore` and are not in release archives.
 
 ## Adding a tool
 

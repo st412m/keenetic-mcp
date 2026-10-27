@@ -5,6 +5,7 @@ __pycache__/
 *.pyc
 watch_rules.json
 CLAUDE.md
+.claude/
 *.bak
 *.bak.*
 *.orig

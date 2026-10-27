@@ -102,6 +102,21 @@ def handle_post(raw_body, protocol_header=None):
     return 200, response
 
 
+def startup_login():
+    """First login at startup. Never raises: a router that refuses or cannot
+    be reached is logged, and the server starts anyway - every tool then
+    answers with the same sentence until the router lets it in. Returns that
+    sentence, or None when the router answered."""
+    try:
+        auth()
+    except Exception as e:
+        message = str(e) if isinstance(e, core.RouterAuthError) else "%s: %s" % (type(e).__name__, e)
+        syslog(f"ERROR: router login at startup: {message}")
+        print(f"Router login failed: {message}")
+        return message
+    return None
+
+
 class MCPHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
@@ -205,7 +220,7 @@ class MCPHandler(http.server.BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     load_env()
-    auth()
+    startup_login()
 
     if core.BACKUP_ENABLED:
         syslog(f"INFO: backup enabled, schedule='{core.BACKUP_SCHEDULE}'")

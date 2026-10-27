@@ -36,7 +36,29 @@ The init script handles this: `stop` and `restart` also kill processes matched i
 
 `status` reports every live instance and warns if more than one is running.
 
-If the installed init script predates this behaviour, copy the current `init.d/S99keenetic-mcp` over by hand once. A `git pull` of the working copy does not replace the one already installed under `/opt/etc/init.d/`.
+The installer rewrites the init script on every update. On a git installation, `git pull` does not replace the one already installed under `/opt/etc/init.d/`: copy `init.d/S99keenetic-mcp` over by hand after a release that changes it.
+
+## The installer says the router asks for a password
+
+The router did not answer on its local RCI (`http://127.0.0.1:79`) without a password. The installer then asks for the router's LAN address and admin password and checks the login; a wrong password is asked again. With `--yes` it cannot answer that question and stops: run it without `--yes`.
+
+A running server in the same situation answers every tool with `Router asks for a password: set KEENETIC_HOST=http://<router LAN address> and KEENETIC_PASS in .env`. Set both in `.env` and restart:
+
+```
+/opt/etc/init.d/S99keenetic-mcp restart
+```
+
+`Router login failed ... check KEENETIC_USER and KEENETIC_PASS` means the router rejected the password. `Cannot reach the router` means nothing answered at `KEENETIC_HOST`. In both cases the server keeps running and logs the reason to `/tmp/keenetic-mcp.log` at startup.
+
+## The server does not answer after an update
+
+The installer waits 10 s for the new version, then prints the end of the log and the rollback command. It does not roll back by itself. The previous version is in `/opt/keenetic-mcp.prev`, with its own `.env` and `watch_rules.json`:
+
+```
+/opt/etc/init.d/S99keenetic-mcp stop; mv /opt/keenetic-mcp /opt/keenetic-mcp.failed; mv /opt/keenetic-mcp.prev /opt/keenetic-mcp; /opt/etc/init.d/S99keenetic-mcp start
+```
+
+`/opt/keenetic-mcp.failed` keeps the failed version for a look at what went wrong. For a second copy, replace `keenetic-mcp` with its `KM_NAME`.
 
 ## Nothing in the log at all
 

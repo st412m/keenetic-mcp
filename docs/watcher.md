@@ -14,7 +14,7 @@ With no rules file the watcher does not start, and says so in syslog.
 {
   "defaults": {
     "method": "POST",
-    "url": "http://192.168.1.54:8123/api/webhook/keenetic_watch",
+    "url": "http://192.0.2.10:8123/api/webhook/keenetic_watch",
     "body": {"text": "${message}"},
     "cooldown": 60
   },
@@ -103,13 +103,13 @@ From an Entware shell the same two commands go through `ndmc -c '...'`, run unde
 With it on, the router logs both halves of a web-configurator login, with the source address:
 
 ```
-Core::Scgi::Auth::Handler: opened session for user "admin" from "192.168.1.41".
-Core::Scgi::Auth::Handler: authentication failed for user "admin" from "192.168.1.41".
+Core::Scgi::Auth::Handler: opened session for user "admin" from "192.0.2.41".
+Core::Scgi::Auth::Handler: authentication failed for user "admin" from "192.0.2.41".
 ```
 
 Two authentication channels write under different prefixes:
 
-- `Core::Scgi::Auth::Handler` covers the web configurator **and RCI**, so this server's own logins land there too, from the router's own LAN address
+- `Core::Scgi::Auth::Handler` covers the web configurator **and RCI**, so this server's own logins land there too, from the router's own LAN address. A server on the local RCI (`KEENETIC_HOST=http://127.0.0.1:79`) does not log in and writes no such line
 - `Core::Authenticator: user "admin" authenticated ... tag "cli"` is the telnet/SSH channel, written whether or not `log auth` is on
 
 Brute-force bans need no switch: `Netfilter::Util::BfdManager: "Http": ban remote host <IP> for 15 minutes`, with a matching unban.
@@ -133,14 +133,16 @@ It is enabled by default, unlike most rules in the example file.
 
 ## How position in the log is tracked
 
-- **Position is found by content, not by number.** The log is a RAM ring buffer and its numbering restarts after a reboot. The watcher remembers the hashes of the last few lines and looks for them in the next poll. When it cannot find them — reboot, or a burst larger than the buffer — it adopts the current tail as the new baseline and reports nothing
+- **Each poll reads the last 500 log lines**, not the whole buffer (`show log` with `max-lines`). At one poll every 10 s that covers bursts of up to about 50 lines a second. At most 200 new lines are examined per poll
+- **Position is found by content, not by number.** The log is a RAM ring buffer and its numbering restarts after a reboot. The watcher remembers the hashes of the last few lines and looks for them in the next poll. When it cannot find them in the 500-line window — more than 500 lines written since the last poll — it adopts the current tail as the new baseline and reports nothing. That is a gap: `get_watch_status` counts it under `log.gaps` with the time in `log.last_gap`, and syslog gets a `WARNING`. `log.last_poll_lines` is the number of new lines the last poll found
+- **The next poll is planned from the end of the previous one**, so a slow poll does not turn into back-to-back reads
 - **The first sight of an RCI rule is a baseline, not an event.** Items already present when a rule starts are not reported
 - **State lives in `/tmp`** (`MCP_WATCH_STATE`), in RAM. A router reboot therefore resets the baseline: a device that was already connected before the reboot becomes part of the new normal. A restart of the server alone keeps its state
 - **The watcher has its own RCI session.** It authenticates as its own client and guards its own cookie with a private lock, so it never touches `core.rci_lock` and a poll cannot delay an MCP call
 
-One visible side effect of that separate session: the watcher authenticates over HTTP like any other RCI client, so with `ip http log auth` enabled its login appears as `Core::Scgi::Auth::Handler: opened session for user "admin" from "<the router's own LAN address>"` at startup and on session renewal — not under `Core::Authenticator`, which is the CLI/SSH channel. A rule matching web logins sees it; exclude the router's own address to keep it out.
+One visible side effect of that separate session: the watcher authenticates over HTTP like any other RCI client, so with `ip http log auth` enabled its login appears as `Core::Scgi::Auth::Handler: opened session for user "admin" from "<the router's own LAN address>"` at startup and on session renewal — not under `Core::Authenticator`, which is the CLI/SSH channel. A rule matching web logins sees it; exclude the router's own address to keep it out. On the local RCI there is no login: the router's own address is not needed in `exclude` of `web_login`, and `rci_session.logins` in `get_watch_status` stays 0.
 
-`get_log` still takes around ten seconds and belongs nowhere near a polling loop.
+`get_log` with a filter or a time window reads 2000 lines and belongs nowhere near a polling loop.
 
 ## Checking it works
 
@@ -152,7 +154,7 @@ curl -s "http://192.168.1.1:9584/<MCP_SECRET>/tool/get_watch_status" | head -40
 curl -s "http://192.168.1.1:9584/<MCP_SECRET>/tool/test_watch_rule?rule_id=vpn_login"
 ```
 
-`get_watch_status` reports whether the thread is running, whether the rules file parsed, when each rule last matched, and the last delivery error.
+`get_watch_status` reports whether the thread is running, whether the rules file parsed, when each rule last matched, and the last delivery error. `last_error` is the error of the latest failed poll and is cleared after a cycle in which every poll succeeded; `poll_errors` counts failed polls since start and `last_error_at` says when the latest one happened. `rci_session.last_error` is cleared by the next successful request.
 
 `test_watch_rule` with `dry_run=false` actually sends. It is in the mutating set, so over HTTP it needs `MCP_HTTP_TOOL_ALLOWLIST`; over MCP it is available directly. Credentials in the rendered view are masked — bot tokens, proxy passwords, `Authorization` headers — by value against the environment and by pattern. Masking applies to the report, not to the call.
 

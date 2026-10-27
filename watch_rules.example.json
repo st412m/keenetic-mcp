@@ -2,7 +2,7 @@
   "_comment": "Copy to watch_rules.json next to server.py and edit. The real file is gitignored. Everything a rule does not set is taken from 'defaults', so a working rule is three or four lines. Placeholders are ${name}; an unknown one is left in the text as-is, so a typo is visible instead of silently empty. An UPPERCASE $NAME in url, headers, proxy or body is expanded from the environment (.env) when the file is loaded - keep tokens, chat ids and proxy passwords there, not here. If every receiver needs the same proxy, move it into 'defaults'; if some receivers are on the LAN, keep it per rule.",
   "defaults": {
     "method": "POST",
-    "url": "http://192.168.1.54:8123/api/webhook/keenetic_watch",
+    "url": "http://192.0.2.10:8123/api/webhook/keenetic_watch",
     "body": {
       "rule": "${rule}",
       "event": "${event}",
@@ -37,11 +37,11 @@
       "message": "Конфигурация роутера сохранена НЕ через keenetic-mcp (агент: ${m1})"
     },
     {
-      "_comment": "Web-configurator and RCI logins. Requires authentication logging, which is OFF by default: run 'ip http log auth' then 'system configuration save' in the router CLI (from an Entware shell: ndmc -c '...'). 'exclude' drops this server's own logins - they come from the router's own LAN address - and any other client of your own; adjust the addresses to your network. Cooldown for a log rule is per rule, not per address, so keep it short: with a long one a stranger logging in right after you is swallowed silently.",
+      "_comment": "Web-configurator and RCI logins. Requires authentication logging, which is OFF by default: run 'ip http log auth' then 'system configuration save' in the router CLI (from an Entware shell: ndmc -c '...'). 'exclude' drops this server's own logins - they come from the router's own LAN address - and any other client of your own; adjust the addresses to your network. A server on the local RCI (KEENETIC_HOST=http://127.0.0.1:79) does not log in and writes no such line, so it needs no entry here. Cooldown for a log rule is per rule, not per address, so keep it short: with a long one a stranger logging in right after you is swallowed silently.",
       "id": "web_login",
       "source": "log",
       "match": "Scgi::Auth::Handler: opened session for user \"([^\"]+)\" from \"([^\"]+)\"",
-      "exclude": "from \"192\\.168\\.1\\.(1|54)\"",
+      "exclude": "from \"(192\\.168\\.1\\.1|192\\.0\\.2\\.10)\"",
       "cooldown": 30,
       "message": "Вход в веб-конфигуратор: пользователь ${m1} с адреса ${m2}"
     },
@@ -75,7 +75,7 @@
       "message": "Незнакомое устройство в сети: ${mac}, IP ${ip}, имя '${name}', hostname '${hostname}', сеть ${interface_name}"
     },
     {
-      "_comment": "Straight to the Telegram Bot API instead of a webhook. api.telegram.org is unreachable directly from this router, so it goes through the same proxy Home Assistant uses. Put all three in .env: TG_TOKEN, TG_CHAT_ID and TG_PROXY=http://user:pass@host:port - the proxy demands authentication (a bare CONNECT gets 407). Only UPPERCASE names are read from the environment. Enable this or the webhook rule, not both.",
+      "_comment": "Straight to the Telegram Bot API instead of a webhook. Where api.telegram.org is not reachable directly from the router, the call goes through an HTTP proxy. Put all three in .env: TG_TOKEN, TG_CHAT_ID and TG_PROXY=http://user:pass@host:port - the proxy demands authentication (a bare CONNECT gets 407). Only UPPERCASE names are read from the environment. Enable this or the webhook rule, not both.",
       "id": "vpn_login_telegram_direct",
       "enabled": false,
       "source": "log",

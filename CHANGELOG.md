@@ -2,6 +2,30 @@
 
 Tool counts are stated as `before -> after`. Dates are MSK.
 
+## 2.10.0 — 2026-10-27
+
+Installation with one command, and no router admin password.
+
+### Added
+- `install.sh` and `installer.py`: one command installs Python if needed, the latest release, `.env` with a random secret, the init script, and optionally publishes the server via KeenDNS. The same command updates (`.env` and `watch_rules.json` are kept, the previous version stays in `/opt/<name>.prev`); `--uninstall`, `--show-url`, `--publish`, `--version`, `--from-dir` and `--yes` cover the rest. `KM_NAME` / `KM_PORT` install a second copy next to the first — see [docs/installation.md](docs/installation.md).
+- `MCP_PROXY_NAME` (default `keenetic-mcp`): the KeenDNS name the server is published under, always protected from the write tools.
+
+### Changed
+- `KEENETIC_HOST` defaults to the router's local RCI, `http://127.0.0.1:79`, which needs no password. `KEENETIC_PASS` is needed only when the router asks for one and for `get_extender_log`; without it that tool says so. Existing `.env` files with a LAN address and a password work as before.
+- The server and the watcher log in only when the router asks for it (`401`), not before every request.
+- A router that refuses the login or cannot be reached no longer stops the server at startup: the reason is logged and every tool answers with it.
+- `diff_saved_config` reads both configs via RCI (`more running-config` / `more startup-config`) and leaves the `! $$` service header out of the diff.
+- Clearer tool descriptions: `get_system_info`, `get_internet_status`, `get_log`, `get_log_by_device`, `get_dhcp_leases`, `get_web_access`, `block_client`, `unblock_client`, `reboot`, the four `remove_*` write tools, and the protected-object wording of `set_port_forwarding` and `set_keendns_mapping`.
+- The router log is read as a window of the last lines instead of the whole buffer: fast, and without queueing other requests at the router. `get_log` without a filter reads exactly `lines` entries; `get_log` with a filter or time window and `get_log_by_device` search the last 2000 entries and say so when older ones were not read. `dump_log` takes the last 2000 entries; the watcher reads the last 500 lines per poll.
+- `get_watch_status` shows log gaps and failed polls; an error no longer lingers after polling recovers.
+- The init script takes `NAME` and `PORT` at the top; server path, pid-file and log follow from `NAME`.
+- `.env.example` ships `MCP_PROTECTED_PORTS` and `MCP_PROTECTED_PROXY_NAMES` empty, with examples in comments.
+
+### Fixed
+- The watcher no longer fails every poll when `/auth` answers `403`, as the local RCI does.
+- Refusal messages of the write tools say whether the port or name is the server's own or listed in `MCP_PROTECTED_*`.
+- The server keeps running after the SSH session that started it is closed (the init script detaches it from the terminal).
+
 ## 2.9.0 — 2026-10-06
 
 Tool annotations, protocol version negotiation, and a transport that answers malformed requests instead of dropping the connection.
