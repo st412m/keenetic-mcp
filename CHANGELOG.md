@@ -12,7 +12,6 @@ Installation with one command, and no router admin password.
 
 ### Changed
 - `KEENETIC_HOST` defaults to the router's local RCI, `http://127.0.0.1:79`, which needs no password. `KEENETIC_PASS` is needed only when the router asks for one and for `get_extender_log`; without it that tool says so. Existing `.env` files with a LAN address and a password work as before.
-- The server and the watcher log in only when the router asks for it (`401`), not before every request.
 - A router that refuses the login or cannot be reached no longer stops the server at startup: the reason is logged and every tool answers with it.
 - `diff_saved_config` reads both configs via RCI (`more running-config` / `more startup-config`) and leaves the `! $$` service header out of the diff.
 - Clearer tool descriptions: `get_system_info`, `get_internet_status`, `get_log`, `get_log_by_device`, `get_dhcp_leases`, `get_web_access`, `block_client`, `unblock_client`, `reboot`, the four `remove_*` write tools, and the protected-object wording of `set_port_forwarding` and `set_keendns_mapping`.

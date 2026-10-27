@@ -116,7 +116,7 @@ def _commit(payload, verify_path, dry_run, summary,
     intent_probe(after) returns the actual value of whatever the write was
     supposed to produce (or None if it is not in the tree at all);
     intent_expected is what it should be once the write has taken - None for
-    a removal. RCI answering a write with no error and no effect (B2) is a
+    a removal. RCI answering a write with no error and no effect is a
     silent no-op, not success: matches_intent catches it where `changed`
     alone cannot, because `changed: false` on a no-op write and `changed:
     false` on a write of the value that was already there are the same
@@ -124,7 +124,7 @@ def _commit(payload, verify_path, dry_run, summary,
 
     A transport exception (timeout, dropped connection while reading the
     response) is the case most likely to mean "the router applied it, we
-    just didn't find out" (B6) - so it gets the same after/changed/
+    just didn't find out" - so it gets the same after/changed/
     matches_intent/save treatment as a normal reply, not a bare string.
     """
     if dry_run:
@@ -170,7 +170,7 @@ def _commit(payload, verify_path, dry_run, summary,
     except Exception as e:
         # No RCI response came back, so there is nothing to blame on the
         # router (statuses stays empty) - the exception is ours to report,
-        # kept out of `errors` for the same reason as intent_error (B2).
+        # kept out of `errors` for the same reason as intent_error.
         return _finish([], [], str(e))
     return _finish(_rci_errors(result), _rci_statuses(result), None)
 
@@ -199,8 +199,8 @@ def _static_rules():
 
 
 def tool_rci_query(args):
-    # v2.4.0: config_tree=true reads /rci/<path> instead of /rci/show/<path>.
-    # Still read-only by construction - a GET carries no body, and RCI only
+    # config_tree=true reads /rci/<path> instead of /rci/show/<path>.
+    # Read-only by construction - a GET carries no body, and RCI only
     # writes when it receives one. The blacklist applies to both trees.
     config_tree = bool(args.get("config_tree"))
     path = args.get("path", "").strip().strip("/")
@@ -629,7 +629,7 @@ def tool_set_dns_host(args):
     """`ip host <domain> <address>` - a static record served by the router's own
     DNS proxy. This is the LAN half of split-horizon: public DNS points the name
     at the WAN address, this record points clients inside the network straight at
-    the reverse proxy, so a new site behind Caddy needs one of these every time.
+    the reverse proxy, so a new site behind a reverse proxy needs one of these.
 
     `ip host` is a multiple-input command: writing a second address for a name
     that already has one ADDS it and the proxy then round-robins the name. That

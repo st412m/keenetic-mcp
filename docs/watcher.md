@@ -91,7 +91,7 @@ The proxy does not decrypt anything: `CONNECT` forwards bytes and TLS stays end 
 
 Check that the event is actually written before building a rule on it, and check whether the firmware has to be told to write it.
 
-**Authentication logging is off by default on KeeneticOS 5.1.1** (observed then; not re-checked on 5.1.5). Turn it on once and it survives reboots:
+**Authentication logging is off by default.** Turn it on once and it survives reboots:
 
 ```
 ip http log auth
@@ -140,7 +140,7 @@ It is enabled by default, unlike most rules in the example file.
 - **State lives in `/tmp`** (`MCP_WATCH_STATE`), in RAM. A router reboot therefore resets the baseline: a device that was already connected before the reboot becomes part of the new normal. A restart of the server alone keeps its state
 - **The watcher has its own RCI session.** It authenticates as its own client and guards its own cookie with a private lock, so it never touches `core.rci_lock` and a poll cannot delay an MCP call
 
-One visible side effect of that separate session: the watcher authenticates over HTTP like any other RCI client, so with `ip http log auth` enabled its login appears as `Core::Scgi::Auth::Handler: opened session for user "admin" from "<the router's own LAN address>"` at startup and on session renewal — not under `Core::Authenticator`, which is the CLI/SSH channel. A rule matching web logins sees it; exclude the router's own address to keep it out. On the local RCI there is no login: the router's own address is not needed in `exclude` of `web_login`, and `rci_session.logins` in `get_watch_status` stays 0.
+One visible side effect of that separate session: with a password, the watcher logs in over HTTP like any other RCI client, so with `ip http log auth` enabled its login appears as `Core::Scgi::Auth::Handler: opened session for user "admin" from "<the router's own LAN address>"` at startup and on session renewal — not under `Core::Authenticator`, which is the CLI/SSH channel. A rule matching web logins sees it; exclude the router's own address to keep it out. On the local RCI there is no login: the router's own address is not needed in `exclude` of `web_login`, and `rci_session.logins` in `get_watch_status` stays 0.
 
 `get_log` with a filter or a time window reads 2000 lines and belongs nowhere near a polling loop.
 

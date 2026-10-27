@@ -52,38 +52,29 @@ project does not do. The cost is that a router reboot resets the baseline:
 after a reboot the current picture becomes "normal" and only changes from that
 moment are reported. A restart of the server alone keeps its state.
 
-Why the watcher has its own RCI session (2.7.1 - read before touching it)
-------------------------------------------------------------------------
-2.7.0 had the watcher call core.rci()/core._rci_get(), which serialise on
-core.rci_lock. That lock exists for one reason: core keeps a single shared
-session_cookie, and two threads re-authenticating at once would overwrite each
-other's cookie. The lock was correct and the contention was brutal. 'show log'
-takes six to seven seconds on a KN-1010 and the watcher polls it every ten, so
-a lock-sharing watcher held core.rci_lock roughly two thirds of the time, and
-every MCP call and plain-HTTP tool call that landed inside a poll waited it
-out. Measured 2026-08-03: get_system_info answers in ~50 ms when the lock is
-free and took 6-7 s on about half the attempts; get_log itself took 15-20 s.
+Why the watcher has its own RCI session (read before touching it)
+-----------------------------------------------------------------
+core.rci()/core._rci_get() serialise on core.rci_lock, because core keeps a
+single shared session_cookie and two threads re-authenticating at once would
+overwrite each other's cookie. A log poll holding that lock would make every
+MCP call and plain-HTTP tool call that lands inside the poll wait it out.
 
-The fix is not to poll less often and not to sneak past authentication. It is
-to stop sharing the thing the lock protects: the watcher authenticates as its
+So the watcher does not share what the lock protects: it authenticates as its
 own client, keeps its own cookie, and guards it with its own private lock that
-nothing outside this module ever takes. The router is happy to hold several
-concurrent RCI sessions - the web UI and the Home Assistant integration
-already do exactly that - and 'show log' is I/O, so the GIL is released while
-it runs and the HTTP server keeps answering throughout.
+nothing outside this module ever takes. The router holds several concurrent
+RCI sessions without trouble, and 'show log' is I/O, so the GIL is released
+while it runs and the HTTP server keeps answering throughout.
 
-Two consequences worth knowing. The watcher authenticates over HTTP like any
-other RCI client, so - once 'ip http log auth' is enabled, which it is not by
-default - its login shows up in the router log as
+One consequence worth knowing. With a password, the watcher logs in over HTTP
+like any other RCI client, so - once 'ip http log auth' is enabled, which it is
+not by default - its login shows up in the router log as
 'Core::Scgi::Auth::Handler: opened session for user "admin" from "<router's own
 LAN address>"' at startup, and again whenever the session is renewed after a
 401. That is the same line a human logging into the web configurator produces,
 so a rule watching for logins will see the watcher too; use 'exclude' on the
 router's own address if you only care about everyone else. It does not write
 'Core::Authenticator', which is the telnet/SSH channel. On the local RCI
-(127.0.0.1:79) there is no login and no such line. And core.rci_lock is now
-taken only by the server's own calls - it stays because the guarantee it gives
-is still needed the moment a second caller appears in core.
+(127.0.0.1:79) there is no login and no such line.
 """
 
 import hashlib
@@ -219,10 +210,10 @@ def _save_state():
 # test_watch_rule renders a rule's outbound call so it can be inspected. What
 # it renders contains, by design, everything needed to make that call - which
 # for a Telegram rule means the bot token in the URL and the proxy password in
-# the proxy URL. Until 2.7.1 both came back in clear text, and the tool is
-# reachable over the plain-HTTP route as well, i.e. behind nothing but a path
-# secret. The rendered view is for checking shape, not for reading credentials
-# back out, so the credentials are replaced with *** on the way out.
+# the proxy URL. The tool is reachable over the plain-HTTP route as well,
+# i.e. behind nothing but a path secret. The rendered view is for checking
+# shape, not for reading credentials back out, so the credentials are
+# replaced with *** on the way out.
 #
 # Two independent passes, because either alone leaves a hole. Values from the
 # environment are masked by value: those are exactly the strings the rule
@@ -383,8 +374,7 @@ def _session_get(path, timeout):
         )
         # No proxy, ever: this process carries proxy settings in its
         # environment for the outbound side of the rules, and a request to the
-        # router that went out through a VPS would be an interesting bug to
-        # find later.
+        # router must never leave through one.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         return opener.open(req, timeout=timeout)
 
@@ -403,10 +393,9 @@ def _session_get(path, timeout):
 def _session_post(commands, timeout):
     """POST /rci/ with a command body, on our own session, one retry after 401.
 
-    Not every read is available as a GET path: 'show log' answers 404 on
-    GET /rci/show/log and only exists as the POST form {"show": {"log": {}}}.
-    Found the hard way on 2026-08-03, when 2.7.1 first moved the log source to
-    the GET client and every log poll came back 404.
+    Not every read is available as a GET path: GET /rci/show/log returns no
+    log entries, and the arguments (max-lines) are read only from a POST body,
+    so the log is read with the POST form {"show": {"log": {...}}}.
     """
     if not _sess["cookie"] and not _sess["no_auth"]:
         _session_auth()

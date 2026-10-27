@@ -224,7 +224,7 @@ def tool_block_client(args):
     if any(s.get("code") == "19007441" for s in statuses):
         # Unregistered host: register it first via KnownHosts, then deny.
         # A registration that lands here must survive even if the deny that
-        # follows turns out to be a no-op (B1) - so it feeds the same
+        # follows is a silent no-op - so it feeds the same
         # before/after/changed this tool already tracks for 'access',
         # instead of a save decision hanging off the deny call alone.
         registering = True
@@ -491,17 +491,11 @@ def _schedule_actions(runtime, config):
 def tool_get_schedule(args):
     """Router schedules, merged from the runtime view and the config tree.
 
-    2.7.4 - until now this answered `actions: []` for a schedule that plainly
-    had actions, next to a phantom entry `{"id": "show", "name": null}`. Both
-    were one bug: `rci()` returns the whole RCI envelope, so the schedules sit
-    under result["show"]["schedule"], and the old code treated the envelope
-    itself as the schedule map. That is where the literal key "show" came from,
-    and why every action list was empty. The phantom was a symptom, not a
-    service node inside the schedule tree - with the envelope unwrapped there
-    is nothing left to filter. `get_system_info` has always had this shape
-    right: result.get("show", {}).get("system", {}).
+    `rci()` returns the whole RCI envelope, so the schedules sit under
+    result["show"]["schedule"]. Treating the envelope itself as the schedule
+    map yields a phantom entry with the id "show" and empty action lists.
 
-    A tree that cannot be read is now an ERROR, never an empty list. This tool
+    A tree that cannot be read is an ERROR, never an empty list. This tool
     answers "when may I reboot the router"; an automation that cannot tell
     "no window is configured" from "I failed to read it" will call every hour
     safe.

@@ -102,7 +102,7 @@ After sending, the mirror is read back off the receiver and md5-compared against
   "snapshot": null,
   "verified": true,
   "files": [
-    {"name": ".env", "size": 1251, "mode": "0600", "mtime": "2026-08-03 22:18:01"}
+    {"name": ".env", "size": 1251, "mode": "0600", "mtime": "2026-01-01 12:00:00"}
   ],
   "error": null
 }

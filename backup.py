@@ -60,9 +60,9 @@ def fetch_running_config():
 
 def _ssh_opts():
     """The -e argument shared by every rsync call here. Host key checking is
-    off on purpose: the NAS is on the LAN, dropbear has no trusted-hosts file
-    worth maintaining on a stick that has died twice, and an interactive
-    'Didn't validate host key' prompt would hang a background thread."""
+    off on purpose: the NAS is on the LAN, a known-hosts file on a USB stick
+    is lost together with the stick, and an interactive 'Didn't validate host
+    key' prompt would hang a background thread."""
     if core.BACKUP_RSYNC_KEY:
         return ["-e", f"ssh -i {core.BACKUP_RSYNC_KEY} -o StrictHostKeyChecking=no"]
     return []
@@ -162,9 +162,8 @@ def _stage_mcp_config(stage_dir):
     files = {}
     for src in mcp_config_sources():
         name = os.path.basename(src)
-        # copy2, never copy: on 2026-08-19 a plain `cp` reset the mtime of all
-        # three files, and the backup stopped being able to say when a file was
-        # last edited. Content survived, provenance did not.
+        # copy2, not copy: it keeps the mtime, so the backup still says when a
+        # file was last edited.
         shutil.copy2(src, os.path.join(stage_dir, name))
         st = os.stat(src)
         files[name] = {
@@ -405,10 +404,9 @@ def do_backup():
             os.remove(tmp_path)
         except Exception:
             pass
-        # 2.7.3: the same weekly run now also carries the unversioned set. Its
-        # outcome deliberately does not change the return value - the Sunday
-        # verification automation in Home Assistant checks for the config JSON
-        # and must not start reporting a failed backup because of this.
+        # The same run also backs up the server's own files. Its outcome does
+        # not change the return value: a check that watches for the config
+        # JSON must not report a failed backup because of this second transfer.
         _backup_mcp_config_logged()
         return success
     else:

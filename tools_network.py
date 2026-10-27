@@ -511,14 +511,10 @@ _STATIC_RECORD_RE = re.compile(
 def tool_get_dns_proxy(args):
     """DNS proxy: upstream resolvers, and the static records the router serves.
 
-    2.7.4 - this answered "No DNS proxy status returned" on a router carrying
-    nine static records, and had done so since the tool was added in 2.5.0.
     `rci()` hands back the whole RCI envelope, so the payload lives under
-    result["show"]["dns-proxy"], while the old code looked for "proxy-status"
-    at the top level and always missed. Exactly the bug get_schedule had.
-    What hid it: `GET /rci/show/dns-proxy` - which is what rci_query does -
-    returns the payload WITHOUT the envelope, so a manual cross-check showed
-    the data and the tool looked merely "empty" rather than broken.
+    result["show"]["dns-proxy"]. `GET /rci/show/dns-proxy` - what rci_query
+    does - returns the same payload WITHOUT the envelope, so the two must not
+    be cross-checked by shape.
 
     The `ip host` config tree is included too, because that is the branch
     set_dns_host / remove_dns_host write to: without it, verifying a write
@@ -557,8 +553,8 @@ def tool_get_dns_proxy(args):
             m = _STATIC_RECORD_RE.match(line)
             if m:
                 # The trailing number is the router's own flag. It is NOT a
-                # reliable "user record" marker - a cloud-agent record was seen
-                # carrying 0 - so it is passed through unread.
+                # reliable "user record" marker - a cloud-agent record can
+                # carry 0 - so it is passed through unread.
                 static.append({
                     "type": m.group(1).upper(),
                     "domain": m.group(2),

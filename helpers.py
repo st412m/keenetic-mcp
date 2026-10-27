@@ -70,14 +70,11 @@ def _get_extender_hosts():
 
 
 def _known_host_entry(mac):
-    """One device's registration from /rci/known/host - a silent no-op there
-    (unknown field, no error) is what actually bit register_client and
-    update_client on 2026-07-02, so callers re-read this after writing rather
-    than trusting the absence of an RCI error.
+    """One device's registration from /rci/known/host. A write to this tree
+    can be a silent no-op (unknown field, no error), so callers re-read this
+    after writing rather than trusting the absence of an RCI error.
 
-    The tree is keyed by NAME, not MAC - confirmed live 2026-09-19, against
-    salatmaster/keenetic-mcp's docs/rci-api.md claiming this branch never
-    returns a name at all. So the match here is by value, not by key.
+    The tree is keyed by NAME, not MAC, so the match is by value, not by key.
     """
     try:
         tree = json.loads(_rci_get("known/host"))
@@ -118,10 +115,10 @@ def _hotspot_access_entry(mac):
 
 def _intent_error(field, requested, actual):
     """RCI answered a write with no error and the tree still shows the old
-    value - the 2026-07-02 failure mode. Kept out of `errors` on purpose
-    (B2): that list holds only what the router itself returned, in its own
-    shape (status/code/ident/message); a synthetic entry of a different shape
-    dropped in there would confuse anything that parses errors as RCI output.
+    value. Kept out of `errors` on purpose: that list holds only what the
+    router itself returned, in its own shape (status/code/ident/message); a
+    synthetic entry of a different shape dropped in there would confuse
+    anything that parses errors as RCI output.
     """
     return {
         "field": field,
@@ -155,15 +152,10 @@ def _rci_errors(result):
     return [s for s in _rci_statuses(result) if s.get("status") == "error"]
 
 
-# Measured 2026-09-19 on live acceptance (KN-1010, KeeneticOS 5.1.5): a save
-# takes 4-5s end to end - the router log shows 'saving (<agent>)' then
-# 'configuration saved' 4s apart in nine of ten samples, 5s in one. The old
-# 2000 left every one of the eight acceptance writes at "pending". 6000 was
-# rejected too: on a single-threaded server where 'show log' alone can run
-# 6-7s, a one-second margin invites a spurious "pending" from unrelated
-# contention rather than from the save itself. The chosen value costs up to
-# 7s blocked on a write call, which is acceptable - writes are rare, and
-# this timeout never touches the read tools HA polls.
+# A save takes 4-5 s end to end on a KN-1010 ('saving (<agent>)' and
+# 'configuration saved' in the router log). 7 s leaves room for unrelated
+# contention on this single-threaded server. It blocks only write calls,
+# which are rare; read tools never wait on it.
 SAVE_VERIFY_TIMEOUT_MS = 7000
 SAVE_VERIFY_INTERVAL_MS = 250
 
@@ -172,17 +164,14 @@ def _save_config():
     """Persist running-config so changes survive a reboot (web UI does this
     automatically; raw RCI writes do not).
 
-    Returns a dict, not a bool. Measured 2026-09-19: the router answers the
-    save call before the on-disk checksum catches up (lag 4-5s, narrowed from
-    an earlier 1-8s estimate once the log gave exact start/end timestamps),
-    so treating "no exception" as "saved" was wrong - config_saved:true meant
-    only that the request went out. The fail-safe block's own flag cannot
-    substitute for this: it read false in every sample taken right after a
-    write, including the ones still mid-save. The only reliable signal is
-    show/last-change.checksum changing. Polling blocks this single-threaded
-    server, so the wait is capped at SAVE_VERIFY_TIMEOUT_MS; a save that has
-    not confirmed by then comes back as status "pending" - applied, not yet
-    verified on disk - not as a failure.
+    Returns a dict, not a bool. The router answers the save call before the
+    on-disk checksum catches up (4-5 s), so "no exception" does not mean
+    "saved". The fail-safe block's own flag cannot substitute for this: it
+    reads false right after a write, mid-save included. The only reliable
+    signal is show/last-change.checksum changing. Polling blocks this
+    single-threaded server, so the wait is capped at SAVE_VERIFY_TIMEOUT_MS;
+    a save that has not confirmed by then comes back as status "pending" -
+    applied, not yet verified on disk - not as a failure.
     """
     try:
         before = rci({"show": {"last-change": {}}}).get("show", {}).get("last-change", {}) or {}
@@ -347,9 +336,8 @@ def _log_time_window(entries, since=None, until=None):
         ts = _line_ts(line)
         if ts is None:
             # A line without its own timestamp is a continuation of the one
-            # before it. Inheriting that timestamp keeps it with its parent;
-            # dropping it (the old behaviour) removed data from the window
-            # without saying so.
+            # before it. Inheriting that timestamp keeps it with its parent
+            # instead of silently dropping it from the window.
             ts = last_ts
         else:
             last_ts = ts

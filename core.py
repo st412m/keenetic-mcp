@@ -46,21 +46,13 @@ class RouterAuthError(Exception):
     """The router could not be reached or would not let this server in. The
     message is a complete sentence for the user; tools return it as-is."""
 
-# One RCI conversation at a time. Until 2.7.0 there was effectively a single
-# caller and the shared session_cookie was safe by accident; the watcher thread
-# now polls the router while the HTTP server may be serving a request. Two
-# threads re-authenticating at once would overwrite each other's cookie and one
+# One RCI conversation at a time for the server's own calls. Two threads
+# re-authenticating at once would overwrite each other's session_cookie and one
 # of them would get a 401 it did not deserve. RLock, because rci() calls auth().
 #
-# 2.7.1: the watcher no longer takes this lock. It authenticates as its own
-# client and keeps its own cookie behind its own private lock, so it never
-# touches session_cookie and has nothing to serialise with. The lock was
-# correct but the contention was brutal - 'show log' takes 6-7 s on a KN-1010
-# and the watcher polls it every 10 s, so a lock-sharing watcher held this two
-# thirds of the time and any server request landing inside a poll waited it
-# out. See the header of watcher.py. The lock stays: it still guards the
-# server's own calls, and the guarantee is needed the moment a second caller
-# appears here.
+# The watcher does not take this lock: it authenticates as its own client and
+# keeps its own cookie behind its own private lock, so a long log poll never
+# delays a server request. See the header of watcher.py.
 rci_lock = threading.RLock()
 
 # Objects the write tools must never touch. Populated in load_env() from the

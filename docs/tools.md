@@ -12,7 +12,7 @@ Full reference for all 49 tools: what each one returns, and the rules the write 
 
 ## WiFi
 
-- `get_wifi` — WiFi radio status: channel, bandwidth, bitrate, temperature, connected stations count. Uses `show interface`; the `show wireless` endpoint was removed in NDMS 5.x
+- `get_wifi` — WiFi radio status: channel, bandwidth, bitrate, temperature, connected stations count. Uses `show interface`; NDMS 5.x has no `show wireless` endpoint
 - `get_wifi_stations` — currently connected WiFi stations with signal strength (RSSI), speed, traffic and mesh node (controller/extender)
 - `get_site_survey` — scan nearby WiFi networks
 - `get_channel_analysis` — analyze WiFi channel congestion and recommend the least busy channel for 2.4GHz and 5GHz. Uses site survey data
