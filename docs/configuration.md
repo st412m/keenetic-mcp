@@ -30,6 +30,8 @@ The server logs in only when the router asks for it. With the local RCI it never
 | `MCP_PROXY_NAME` | `keenetic-mcp` | KeenDNS proxy name this server is published under. Always self-protected from the write tools. The installer writes the copy's name (`KM_NAME`) |
 | `MCP_RELEASE_CHECK` | `true` | Once a day, a background thread asks GitHub for the latest keenetic-mcp release; `get_system_info` shows it. `false` turns the check off |
 
+The release check needs nothing configured. It is the only call to the internet the server makes on its own: one `GET https://api.github.com/repos/st412m/keenetic-mcp/releases/latest` a day. Every other outside address it calls — watcher receivers, the rsync target — is named in `.env` or `watch_rules.json`.
+
 ## Router config backup
 
 | Variable | Default | Description |

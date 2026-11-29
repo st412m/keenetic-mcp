@@ -16,7 +16,7 @@ MCP (Model Context Protocol) server for Keenetic routers. It runs directly on th
 | mipsel | KN-1010/1011, KN-1810, KN-1910, KN-2310, KN-3810 | Tested |
 | mips | KN-2410, KN-2510, KN-2010, KN-2110, KN-3610 | Should work, not tested |
 
-Tested on Keenetic Giga KN-1010 + KN-1011 (Mesh), KeeneticOS 5.1.8 (`5.01.C.8.0-2`), Entware `mipselsf`.
+Tested on Keenetic Giga KN-1010 + KN-1011 (Mesh), KeeneticOS 5.1.10 (`5.01.C.10.0-0`), Entware `mipselsf`.
 
 ## Installation
 
@@ -88,6 +88,7 @@ Settings live in `.env` next to `server.py`, read once at startup. The installer
 | `MCP_HTTP_TOOLS` | `true` | Plain-HTTP tool route on or off |
 | `MCP_HTTP_TOOL_ALLOWLIST` | empty | State-changing tools allowed over that route |
 | `MCP_WATCH` / `MCP_WATCH_RULES` | `true`, `watch_rules.json` | Event watcher, and its rules file |
+| `MCP_RELEASE_CHECK` | `true` | Daily check of the latest release on GitHub, shown by `get_system_info` |
 | `BACKUP_ENABLED` / `BACKUP_SCHEDULE` | `false`, `0 11 * * 0` | Scheduled router config backup, in cron format |
 | `BACKUP_RSYNC_HOST` / `_USER` / `_KEY` / `_PATH` | empty | rsync-over-SSH destination; without it backups stay local |
 | `BACKUP_MCP_CONFIG` | `true` | Also back up `.env`, `watch_rules.json` and the init script |
@@ -133,12 +134,13 @@ Beyond MCP, the tools are also reachable as `GET /<MCP_SECRET>/tool/<name>?arg=v
 ## Limitations
 
 - The server is single-threaded: it handles one request at a time, so a polling loop blocks MCP calls. Keep poll intervals at 60 s or more
+- A request body over 1 MiB is answered `413`. A client that has not sent its whole body within 30 s is disconnected without an answer
 - `get_log` reads only the last `lines` entries, which is fast; with a filter or a time window it searches the last 2000 entries, about 4 s, and says so when older entries were not read. `get_site_survey` and `get_channel_analysis` are also slow. None of them belong in a polling loop
 - A write tool polls for up to 7 s waiting for the save to land on disk, then answers `pending` rather than claiming success
 - MCP clients cache `tools/list` for the lifetime of a session. A changed tool list, including changed titles or annotations, needs a new chat
 - The plain-HTTP route serves read-only tools only. State-changing tools return 403 unless allowlisted
-- The watcher keeps its state in `/tmp` (RAM), so a router reboot resets its baseline
-- `mips` architecture is untested. `mipsel` is tested on KeeneticOS 5.1.8; other firmware branches are not
+- The watcher keeps its state in `/tmp` (RAM), so a router reboot resets its baseline. The reboot itself is reported by a `boot` rule
+- `mips` architecture is untested. `mipsel` is tested on KeeneticOS 5.1.10; other firmware branches are not
 - Log timestamps from before NTP syncs are wrong. `get_log` flags them but a `since`/`until` window still matches them
 
 ## Troubleshooting

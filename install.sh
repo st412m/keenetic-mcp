@@ -111,7 +111,9 @@ import shutil
 import sys
 
 shutil.copytree(sys.argv[1], sys.argv[2],
-                ignore=shutil.ignore_patterns(".git", ".env", "__pycache__", "CLAUDE.md"))
+                ignore=shutil.ignore_patterns(".git", ".env", "__pycache__", "CLAUDE.md",
+                                              ".claude", ".ruff_cache", ".pytest_cache",
+                                              ".venv"))
 EOF
     LOCAL="--local"
 else

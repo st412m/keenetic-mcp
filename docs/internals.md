@@ -23,7 +23,7 @@ The server is a set of flat modules in the repository root. It is not a Python p
 | `installer.py` | Install, update, uninstall, `--show-url`, `--publish`. Uses `core` for RCI and `tools_config.keendns_entry()` for the KeenDNS mapping, so its request body is the one `set_keendns_mapping` writes |
 | `init.d/S99keenetic-mcp` | Entware init script. `NAME` and `PORT` at the top are the only per-copy lines; the installer rewrites them |
 | `tools/scan_repo_secrets.py` | Repository secret scan, run by the `scan.yml` GitHub Actions workflow |
-| `tests/` | `unittest` tests for the tool annotations, the MCP transport, router login and the installer, run by the `tests.yml` workflow, which also runs `shellcheck` and `sh -n` on the two shell scripts. The tests import the modules without a router or network: `python -m unittest discover -s tests -v` |
+| `tests/` | `unittest` tests for the tool annotations, the MCP transport (including the request body limit, on a real socket on `127.0.0.1`), router login, the log window, the watcher, the Entware state and release check, and the installer, run by the `tests.yml` workflow, which also runs `shellcheck` and `sh -n` on the two shell scripts. The tests need no router and no network: `python -m unittest discover -s tests -v` |
 
 `install.sh` is always taken from `main`, `installer.py` from the release being installed. The interface between them is fixed: `--mode install|update|uninstall|show-url|publish`, `--target`, `--staged`, `--name`, `--port`, `--yes`, `--local`. `tests/` and `.github/` are `export-ignore` and are not in release archives.
 

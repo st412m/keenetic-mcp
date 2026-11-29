@@ -2,6 +2,23 @@
 
 Tool counts are stated as `before -> after`. Dates are MSK.
 
+## 2.11.0 — 2026-11-29
+
+A request body limit, a socket timeout, Entware and release information in the existing tools, and a watcher event for the router's own boot. Tool count unchanged.
+
+### Added
+- `get_opkg_status` reports the Python running the server (version, path, `ssl`), the installed package count with the versions of `python3`, `curl` and `rsync`, and the cached feed lists with their age and the installed packages whose version differs from them. Everything is read from opkg's own files; `opkg` is not run. `all_packages: true` adds the full installed list. Lists older than 30 days come with a hint to run `opkg update`.
+- `get_system_info` shows the latest keenetic-mcp release on GitHub (`latest_release`, `update_available`, `release_checked_at`). A background thread checks once a day; `MCP_RELEASE_CHECK=false` turns it off.
+- Watcher source `boot`: fires once per router boot, with the firmware, model and uptime. A server restart in the same boot, or a first start on a router that has been up for a long time, stays silent. A failed delivery is retried every 60 s for up to 15 minutes. `watch_rules.example.json` has one such rule, enabled — see [docs/watcher.md](docs/watcher.md#source-boot).
+
+### Changed
+- A request body over 1 MiB gets HTTP 413 with a JSON-RPC error `-32600`. A body up to 4 MiB beyond the limit is read and discarded first, so the client receives the answer instead of a reset; a larger one is answered without reading it. A POST to a wrong path drains its body the same way before the 403.
+- A client that has not sent its whole body within 30 s is disconnected, and the server goes on to the next request.
+- Every response carries `Content-Length`.
+- Clearer tool descriptions: `get_traffic` and `get_interfaces` no longer claim per-interface traffic, `rci_query` lists the paths that answer on KeeneticOS 5.1, `backup_config` says it returns before the copy is done, `register_client` and `update_client` say that `ip` writes the same reservation as `set_dhcp_host` without `dry_run`, and the descriptions of neighbouring tools point at each other.
+- The `get_opkg_status` hint for an unmounted `/opt` names the two ways to rebind the drive: the web UI and `opkg disk` in the router CLI.
+- `install.sh --from-dir` also leaves out `.claude`, `.ruff_cache`, `.pytest_cache` and `.venv`.
+
 ## 2.10.0 — 2026-10-27
 
 Installation with one command, and no router admin password.

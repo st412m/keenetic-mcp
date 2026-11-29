@@ -48,7 +48,7 @@ If the server does not answer after an update, the installer prints the rollback
 | Option | Effect |
 |---|---|
 | `--version vX.Y.Z` | Install or update to that release instead of the latest. Releases older than v2.10.0 have no installer and are refused |
-| `--from-dir PATH` | Take the files from a local directory instead of GitHub. `.git`, `.env`, `__pycache__` and `CLAUDE.md` are not copied. An update from a directory always runs, even when the version is the same. A directory whose `install.sh` or `init.d/S99keenetic-mcp` has Windows (CRLF) line endings is refused |
+| `--from-dir PATH` | Take the files from a local directory instead of GitHub. `.git`, `.env`, `__pycache__`, `CLAUDE.md`, `.claude`, `.ruff_cache`, `.pytest_cache` and `.venv` are not copied. An update from a directory always runs, even when the version is the same. A directory whose `install.sh` or `init.d/S99keenetic-mcp` has Windows (CRLF) line endings is refused |
 | `--yes` | Take the default answer to every question. Confirms `--uninstall`. Cannot answer the admin password question |
 | `--show-url` | Print the LAN address and the internet address, with the secret |
 | `--publish` | Publish the server via KeenDNS, the same step as at the end of an installation |

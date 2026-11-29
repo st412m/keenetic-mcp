@@ -456,8 +456,11 @@ class InstalledCopyTests(unittest.TestCase):
         self.assertEqual(inst.rerun("--uninstall"), "KM_NAME=keenetic-mcp-dev sh %s --uninstall"
                          % os.path.join(self.target, "install.sh"))
         args = installer.parse_args(["--mode", "show-url", "--target", "/opt/keenetic-mcp"])
+        # The target goes through os.path.abspath: /opt/keenetic-mcp on the
+        # router, a drive-letter path when the test runs on Windows.
         self.assertEqual(installer.Installer(args).rerun("--show-url"),
-                         "sh /opt/keenetic-mcp/install.sh --show-url")
+                         "sh %s --show-url" % os.path.join(os.path.abspath("/opt/keenetic-mcp"),
+                                                           "install.sh"))
 
 
 class RunInitTests(unittest.TestCase):
@@ -513,13 +516,16 @@ class InstallShellTests(unittest.TestCase):
         text = read(os.path.join(ROOT, "install.sh"))
         m = re.search(r"ignore_patterns\(([^)]*)\)", text)
         patterns = ast.literal_eval("(%s,)" % m.group(1))
+        self.assertLessEqual({".git", ".env", "__pycache__", "CLAUDE.md", ".claude",
+                              ".ruff_cache", ".pytest_cache", ".venv"}, set(patterns))
         with tempfile.TemporaryDirectory() as tmp:
             dst = os.path.join(tmp, "copy")
             shutil.copytree(ROOT, dst, ignore=shutil.ignore_patterns(*patterns))
             for path in needed:
                 self.assertTrue(os.path.isfile(os.path.join(dst, path)), path)
             self.assertFalse(os.path.exists(os.path.join(dst, ".git")))
-            self.assertFalse(os.path.exists(os.path.join(dst, "CLAUDE.md")))
+            for name in ("CLAUDE.md", ".claude", ".ruff_cache", ".pytest_cache", ".venv"):
+                self.assertFalse(os.path.exists(os.path.join(dst, name)), name)
 
     def test_gitattributes_forces_lf(self):
         lines = read(os.path.join(ROOT, ".gitattributes")).splitlines()
