@@ -50,7 +50,9 @@ State (log position, previous RCI snapshots, cooldowns) lives in /tmp, i.e. in
 RAM. Writing it to the USB stick is not an option - that is the one thing this
 project does not do. The cost is that a router reboot resets the baseline:
 after a reboot the current picture becomes "normal" and only changes from that
-moment are reported. A restart of the server alone keeps its state.
+moment are reported. A restart of the server alone keeps its state. The
+same is why a reboot itself is invisible to the log and rci sources; the
+'boot' source exists for that event.
 
 Why the watcher has its own RCI session (read before touching it)
 -----------------------------------------------------------------
@@ -112,6 +114,8 @@ DEFAULT_TIMEOUT = 10      # outbound HTTP
 ANCHOR_LEN = 8            # log lines remembered to find our place again
 MAX_NEW_LINES = 200       # per poll; anything beyond that is a burst, not news
 VALUE_LIMIT = 300         # characters per substituted value
+DEFAULT_BOOT_WINDOW = 1800  # boot source: fire only while uptime is below this
+BOOT_RETRY = 30           # seconds between attempts while the boot check fails
 
 # Fields that change on their own and would make every diff look like a change.
 VOLATILE = {
@@ -123,7 +127,7 @@ VOLATILE = {
 _MISSING = object()
 
 _lock = threading.RLock()
-_state = {"log": {}, "rci": {}, "cooldown": {}}
+_state = {"log": {}, "rci": {}, "cooldown": {}, "boot": {}}
 _stats = {
     "started": None,
     "rules_file": None,
@@ -136,6 +140,9 @@ _stats = {
     "poll_errors": 0,
     # Log source: gaps counts polls where the anchor was not in the window.
     "log": {"window": LOG_WINDOW, "gaps": 0, "last_gap": None, "last_poll_lines": None},
+    # Boot source: the boot time computed at the last successful check, and
+    # whether that check has run yet in this process.
+    "boot": {"last_boot_seen": None, "checked": False},
 }
 _rules = []
 _next_run = {}
@@ -186,7 +193,7 @@ def _load_state():
         with open(state_path()) as f:
             data = json.load(f)
         if isinstance(data, dict):
-            for section in ("log", "rci", "cooldown"):
+            for section in ("log", "rci", "cooldown", "boot"):
                 if isinstance(data.get(section), dict):
                     _state[section] = data[section]
             syslog("INFO: watcher state restored from %s" % state_path())
@@ -484,8 +491,13 @@ def _norm_rule(raw, defaults, index):
         rule["where_not"] = {_safe_key(k): v for k, v in (rule.get("where_not") or {}).items()}
         rule["track"] = [_safe_key(k) for k in (rule.get("track") or [])]
         rule["interval"] = int(rule.get("interval", DEFAULT_RCI_INTERVAL))
+    elif rule["source"] == "boot":
+        # Not polled: checked once when the watcher starts.
+        rule["window"] = int(rule.get("window", DEFAULT_BOOT_WINDOW))
+        rule["interval"] = None
     else:
-        raise ValueError("rule '%s': unknown source '%s' (log|rci)" % (rule["id"], rule["source"]))
+        raise ValueError("rule '%s': unknown source '%s' (log|rci|boot)"
+                         % (rule["id"], rule["source"]))
 
     if not rule.get("url"):
         raise ValueError("rule '%s': no url (set one in the rule or in defaults)" % rule["id"])
@@ -925,6 +937,78 @@ def poll_rci(path, rules):
     _save_state()
 
 
+# --- source: boot -----------------------------------------------------------
+#
+# A reboot wipes /tmp, and with it the state file; the log and rci sources
+# then start from a fresh baseline and report nothing. So the boot is read
+# from the router itself, once, when the watcher starts: uptime from
+# show/system, firmware from show/version.
+#
+# Marker in the state file: {"uptime": <uptime at that check>, "release": ...}.
+# A marker present means "this boot", because /tmp does not survive a reboot.
+# A marker with a larger uptime than the router reports now also means a new
+# boot. A boot rule fires when the boot is new and the router has been up for
+# less than the rule's window: a server restart in the same boot stays
+# silent, and so does a first start on a router that has been up for days.
+# The marker is stored in every case.
+
+BOOT_MESSAGE = "Router booted: ${model} ${title} (${release}), up ${uptime}s"
+
+def _uptime_seconds(system):
+    try:
+        return int(float((system or {}).get("uptime")))
+    except (TypeError, ValueError):
+        raise ValueError("show/system has no usable uptime: %r" % (system or {}).get("uptime"))
+
+
+def check_boot(rules):
+    """Read uptime and firmware once, fire the boot rules for a new boot,
+    store the marker. Raises when the router cannot be read; nothing is
+    stored then."""
+    system = fetch_rci("show/system")
+    version = fetch_rci("show/version") or {}
+    uptime = _uptime_seconds(system)
+    boot_time = datetime.fromtimestamp(time.time() - uptime).strftime("%Y-%m-%d %H:%M:%S")
+
+    marker = _state.get("boot") or {}
+    seen = marker.get("uptime")
+    new_boot = not isinstance(seen, (int, float)) or isinstance(seen, bool) or seen > uptime
+
+    fields = {
+        "release": version.get("release", ""),
+        "title": version.get("title", ""),
+        "model": version.get("model", ""),
+        "hw_id": version.get("hw_id", ""),
+        "uptime": uptime,
+        "boot_time": boot_time,
+        "mcp_version": core.VERSION,
+    }
+    with _lock:
+        _stats["boot"]["last_boot_seen"] = boot_time
+        _stats["boot"]["checked"] = True
+
+    for rule in rules:
+        if not (rule["enabled"] and rule["source"] == "boot"):
+            continue
+        due = new_boot and uptime < rule["window"]
+        with _lock:
+            st = _stats["rules"].setdefault(rule["id"], {
+                "matches": 0, "sent": 0, "failed": 0, "last_match": None, "last_error": None})
+            st["fired_for_boot"] = due
+        if not due:
+            continue
+        mapping = {k: _clip(v) for k, v in fields.items()}
+        mapping.update(_base_mapping(rule, "boot"))
+        mapping["message"] = _subst(str(rule.get("message", BOOT_MESSAGE)), mapping)
+        fire(rule, mapping, "boot:%s" % boot_time)
+
+    _state["boot"] = {"uptime": uptime, "release": fields["release"]}
+    _save_state()
+    syslog("INFO: watcher boot check: up %ds since %s, %s boot"
+           % (uptime, boot_time, "new" if new_boot else "same"))
+    return new_boot
+
+
 # --- loop -------------------------------------------------------------------
 
 def _plan(rules):
@@ -961,16 +1045,33 @@ def watcher_loop():
     with _lock:
         _stats["started"] = _now_str()
     syslog("INFO: watcher started")
+    next_boot_try = 0
     while True:
         try:
             rules, reloaded = load_rules()
             if reloaded:
                 _next_run.clear()
+            if not _stats["boot"]["checked"] and time.time() >= next_boot_try:
+                next_boot_try = time.time() + BOOT_RETRY
+                try_boot_check(rules)
             run_cycle(rules)
         except Exception as e:
             _record_error("%s cycle: %s: %s" % (_now_str(), type(e).__name__, mask_secrets(e)))
             syslog("ERROR: watcher cycle: %s: %s" % (type(e).__name__, mask_secrets(e)))
         time.sleep(1)
+
+
+def try_boot_check(rules):
+    """check_boot, with a failure recorded instead of raised: the loop tries
+    again after BOOT_RETRY seconds until one check succeeds."""
+    try:
+        check_boot(rules)
+        return True
+    except Exception as e:
+        _record_error("%s boot: %s: %s" % (_now_str(), type(e).__name__, mask_secrets(e)))
+        syslog("WARNING: watcher boot check failed, retrying in %ds: %s: %s"
+               % (BOOT_RETRY, type(e).__name__, mask_secrets(e)))
+        return False
 
 
 def _record_error(text):
@@ -1066,23 +1167,38 @@ def tool_get_watch_status(args):
         }
         now = time.time()
         for r in rules:
-            src_key = "log" if r["source"] == "log" else "rci:" + r["path"]
             st = _stats["rules"].get(r["id"], {})
-            out["rules"].append({
+            entry = {
                 "id": r["id"],
                 "source": r["source"],
                 "enabled": r["enabled"],
-                "target": r["source"] == "log" and r.get("match") or r.get("path"),
-                "interval": r["interval"],
+                "target": None,
+                "interval": r.get("interval"),
                 "cooldown": r["cooldown"],
-                "next_poll_in": max(0, int(_next_run.get(src_key, now) - now)),
-                "tracked_items": len(_state["rci"].get(r["id"]) or {}) if r["source"] == "rci" else None,
+                "next_poll_in": None,
+                "tracked_items": None,
                 "matches": st.get("matches", 0),
                 "sent": st.get("sent", 0),
                 "failed": st.get("failed", 0),
                 "last_match": st.get("last_match"),
                 "last_error": st.get("last_error"),
-            })
+            }
+            if r["source"] == "log":
+                entry["target"] = r.get("match")
+                entry["next_poll_in"] = max(0, int(_next_run.get("log", now) - now))
+            elif r["source"] == "rci":
+                entry["target"] = r.get("path")
+                entry["next_poll_in"] = max(0, int(_next_run.get("rci:" + r["path"], now) - now))
+                entry["tracked_items"] = len(_state["rci"].get(r["id"]) or {})
+            elif r["source"] == "boot":
+                # Checked once at watcher start, not polled. fired_for_boot is
+                # whether this rule fired for the boot seen by that check, in
+                # this server process; sent/failed say whether it arrived.
+                entry["target"] = "window %ds" % r["window"]
+                entry["window"] = r["window"]
+                entry["last_boot_seen"] = _stats["boot"]["last_boot_seen"]
+                entry["fired_for_boot"] = st.get("fired_for_boot", False)
+            out["rules"].append(entry)
     return json.dumps(out, indent=2, ensure_ascii=False)
 
 
@@ -1105,6 +1221,13 @@ def tool_test_watch_rule(args):
         mapping.update({k: _clip(v) for k, v in _log_fields(sample).items()})
         for i in range(1, 10):
             mapping.setdefault("m%d" % i, "test")
+    elif rule["source"] == "boot":
+        mapping.update({
+            "release": "0.00.A.0.0-0", "title": "0.0.0", "model": "watcher test",
+            "hw_id": "KN-0000", "uptime": "60",
+            "boot_time": datetime.fromtimestamp(time.time() - 60).strftime("%Y-%m-%d %H:%M:%S"),
+            "mcp_version": core.VERSION,
+        })
     else:
         mapping.update({
             "key": "00:00:00:00:00:00", "mac": "00:00:00:00:00:00",
@@ -1112,7 +1235,8 @@ def tool_test_watch_rule(args):
             "hostname": "watcher-test", "path": rule["path"],
             "interface_name": "Home",
         })
-    mapping["message"] = _subst(str(rule.get("message", "watcher test: ${rule}")), mapping)
+    default_msg = BOOT_MESSAGE if rule["source"] == "boot" else "watcher test: ${rule}"
+    mapping["message"] = _subst(str(rule.get("message", default_msg)), mapping)
 
     method, url, headers, data = build_request(rule, mapping)
     # The real call below is made from the unmasked values; only what is

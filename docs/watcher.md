@@ -41,7 +41,7 @@ A rule inherits everything it does not set from `defaults`.
 
 ## Common fields
 
-`id`, `source` (`log` or `rci`), `enabled` (default true), `interval` seconds between polls (log: `MCP_WATCH_INTERVAL`, default 10; rci: 30), `cooldown` seconds (default 60), `max_events` per poll (default 5), `method`, `url`, `headers`, `body`, `timeout` (default 10), `proxy`, `verify_ssl`, `message`.
+`id`, `source` (`log`, `rci` or `boot`), `enabled` (default true), `interval` seconds between polls (log: `MCP_WATCH_INTERVAL`, default 10; rci: 30; boot is not polled), `cooldown` seconds (default 60), `max_events` per poll (default 5), `method`, `url`, `headers`, `body`, `timeout` (default 10), `proxy`, `verify_ssl`, `message`.
 
 ## `source: "log"`
 
@@ -56,6 +56,16 @@ Cooldown for a log rule is **per rule**, not per distinct matched text. One logi
 Every field of the matched item is a placeholder, nested ones flattened with underscores (`${interface_name}`) and also exposed under their short name when nothing else claims it (`${ap}` for `mws_ap`).
 
 Cooldown here is **per item**.
+
+## `source: "boot"`
+
+Fires once per router boot. The watcher's state lives in RAM, so a reboot is otherwise invisible to it: the log and rci sources start from a fresh baseline and report nothing.
+
+The check runs once, when the watcher starts: it reads the uptime (`show/system`) and the firmware (`show/version`) and stores a marker `{"uptime", "release"}` in the state file. A rule fires when the router has been up for less than `window` seconds (default 1800) and the boot is new: there is no marker, or the marker's uptime is larger than the current one. The marker is stored in every case, so a restart of the server in the same boot stays silent, and so does a first start on a router that has been up longer than `window`. If the router cannot be read, the check is retried every 30 s until it succeeds.
+
+Placeholders: `${release}` and `${title}` (firmware), `${model}` and `${hw_id}` (from `show/version`), `${uptime}` in seconds, `${boot_time}`, `${mcp_version}`. The default message is `Router booted: ${model} ${title} (${release}), up ${uptime}s`. Nothing is kept across reboots, so a firmware update is not detected as such: the event carries the current firmware and the receiver compares.
+
+`get_watch_status` shows for a boot rule `window`, `last_boot_seen` (the boot time computed at the check) and `fired_for_boot` (whether the rule fired for that boot in the running server; `sent` and `failed` say whether the call arrived).
 
 ## Substitution
 
@@ -137,7 +147,7 @@ It is enabled by default, unlike most rules in the example file.
 - **Position is found by content, not by number.** The log is a RAM ring buffer and its numbering restarts after a reboot. The watcher remembers the hashes of the last few lines and looks for them in the next poll. When it cannot find them in the 500-line window — more than 500 lines written since the last poll — it adopts the current tail as the new baseline and reports nothing. That is a gap: `get_watch_status` counts it under `log.gaps` with the time in `log.last_gap`, and syslog gets a `WARNING`. `log.last_poll_lines` is the number of new lines the last poll found
 - **The next poll is planned from the end of the previous one**, so a slow poll does not turn into back-to-back reads
 - **The first sight of an RCI rule is a baseline, not an event.** Items already present when a rule starts are not reported
-- **State lives in `/tmp`** (`MCP_WATCH_STATE`), in RAM. A router reboot therefore resets the baseline: a device that was already connected before the reboot becomes part of the new normal. A restart of the server alone keeps its state
+- **State lives in `/tmp`** (`MCP_WATCH_STATE`), in RAM. A router reboot therefore resets the baseline: a device that was already connected before the reboot becomes part of the new normal. A restart of the server alone keeps its state. The reboot itself is reported by the `boot` source
 - **The watcher has its own RCI session.** It authenticates as its own client and guards its own cookie with a private lock, so it never touches `core.rci_lock` and a poll cannot delay an MCP call
 
 One visible side effect of that separate session: with a password, the watcher logs in over HTTP like any other RCI client, so with `ip http log auth` enabled its login appears as `Core::Scgi::Auth::Handler: opened session for user "admin" from "<the router's own LAN address>"` at startup and on session renewal — not under `Core::Authenticator`, which is the CLI/SSH channel. A rule matching web logins sees it; exclude the router's own address to keep it out. On the local RCI there is no login: the router's own address is not needed in `exclude` of `web_login`, and `rci_session.logins` in `get_watch_status` stays 0.

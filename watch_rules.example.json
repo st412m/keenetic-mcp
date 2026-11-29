@@ -62,6 +62,12 @@
       "message": "Защита от перебора: адрес ${m2} заблокирован на ${m3} мин (служба ${m1})"
     },
     {
+      "_comment": "Router boot. Checked once when the watcher starts: fires when the router has been up for less than 'window' seconds (default 1800) and this boot has not been seen yet, so a restart of the server alone stays silent. The event carries the firmware (${title}, ${release}), the model (${model}, ${hw_id}), ${uptime}, ${boot_time} and ${mcp_version}; a firmware update shows up as a boot with a new ${release}.",
+      "id": "router_boot",
+      "source": "boot",
+      "message": "Роутер загрузился: ${model}, прошивка ${title} (${release}), аптайм ${uptime} с"
+    },
+    {
       "id": "unknown_device",
       "source": "rci",
       "path": "show/ip/hotspot",

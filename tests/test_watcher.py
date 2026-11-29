@@ -166,6 +166,182 @@ class PlanningTests(WatcherTestCase):
         self.assertEqual(watcher._next_run["log"], 30.0)
 
 
+VERSION_DOC = {"release": "0.00.A.0.0-0", "title": "0.0.0", "model": "Test (KN-0000)",
+               "hw_id": "KN-0000", "device": "Test"}
+
+
+def boot_rule(**extra):
+    raw = {"id": "boot", "source": "boot", "url": "http://192.0.2.10/hook"}
+    raw.update(extra)
+    return watcher._norm_rule(raw, {}, 0)
+
+
+class BootTests(WatcherTestCase):
+
+    def setUp(self):
+        super().setUp()
+        watcher._state["boot"] = {}
+        watcher._stats["boot"] = {"last_boot_seen": None, "checked": False}
+
+    def check(self, uptime, rules=None, marker=None):
+        if marker is not None:
+            watcher._state["boot"] = marker
+        answers = {"show/system": {"uptime": str(uptime)}, "show/version": VERSION_DOC}
+        with mock.patch("watcher.fetch_rci", lambda path, timeout=20: answers[path]), \
+                mock.patch("watcher.fire") as fire:
+            watcher.check_boot(rules if rules is not None else [boot_rule()])
+        return fire
+
+    def test_rule_defaults(self):
+        rule = boot_rule()
+        self.assertEqual(rule["window"], 1800)
+        self.assertIsNone(rule["interval"])
+        self.assertEqual(boot_rule(window=600)["window"], 600)
+        self.assertEqual(watcher._plan([rule]), {})
+
+    def test_unknown_source_names_boot(self):
+        with self.assertRaisesRegex(ValueError, r"log\|rci\|boot"):
+            watcher._norm_rule({"id": "x", "source": "nope", "url": "http://192.0.2.10/"}, {}, 0)
+
+    def test_no_marker_small_uptime_fires_once(self):
+        fire = self.check(95)
+        fire.assert_called_once()
+        rule, mapping, key = fire.call_args[0]
+        self.assertEqual(rule["id"], "boot")
+        self.assertEqual(mapping["message"], "Router booted: Test (KN-0000) 0.0.0 (0.00.A.0.0-0), up 95s")
+        for field in ("release", "title", "model", "hw_id", "uptime", "boot_time", "mcp_version"):
+            self.assertIn(field, mapping)
+        self.assertEqual(mapping["hw_id"], "KN-0000")
+        self.assertEqual(mapping["event"], "boot")
+        self.assertTrue(key.startswith("boot:"))
+        self.assertEqual(watcher._state["boot"], {"uptime": 95, "release": "0.00.A.0.0-0"})
+        self.assertTrue(watcher._stats["rules"]["boot"]["fired_for_boot"])
+
+    def test_marker_with_smaller_uptime_is_silent(self):
+        fire = self.check(400, marker={"uptime": 95, "release": "0.00.A.0.0-0"})
+        fire.assert_not_called()
+        self.assertEqual(watcher._state["boot"]["uptime"], 400)
+        self.assertFalse(watcher._stats["rules"]["boot"]["fired_for_boot"])
+
+    def test_marker_with_larger_uptime_is_a_new_boot(self):
+        fire = self.check(80, marker={"uptime": 90000, "release": "0.00.A.0.0-0"})
+        fire.assert_called_once()
+        self.assertEqual(watcher._state["boot"]["uptime"], 80)
+
+    def test_uptime_beyond_window_is_silent_and_stores_the_marker(self):
+        fire = self.check(1800)
+        fire.assert_not_called()
+        self.assertEqual(watcher._state["boot"], {"uptime": 1800, "release": "0.00.A.0.0-0"})
+
+    def test_second_start_in_the_same_boot_is_silent(self):
+        self.check(95).assert_called_once()
+        self.check(200).assert_not_called()
+
+    def test_window_is_per_rule(self):
+        rules = [boot_rule(), boot_rule(id="short", window=60)]
+        fire = self.check(95, rules=rules)
+        self.assertEqual([c[0][0]["id"] for c in fire.call_args_list], ["boot"])
+
+    def test_disabled_rule_does_not_fire_but_marker_is_stored(self):
+        fire = self.check(95, rules=[boot_rule(enabled=False)])
+        fire.assert_not_called()
+        self.assertEqual(watcher._state["boot"]["uptime"], 95)
+
+    def test_no_boot_rules_still_store_the_marker(self):
+        self.check(95, rules=[])
+        self.assertEqual(watcher._state["boot"]["uptime"], 95)
+        self.assertTrue(watcher._stats["boot"]["checked"])
+
+    def test_failed_read_stores_nothing_and_is_retried(self):
+        def boom(path, timeout=20):
+            raise TimeoutError("timed out")
+        with mock.patch("watcher.fetch_rci", boom):
+            self.assertFalse(watcher.try_boot_check([boot_rule()]))
+        self.assertEqual(watcher._state["boot"], {})
+        self.assertFalse(watcher._stats["boot"]["checked"])
+        self.assertIn("boot", watcher._stats["last_error"])
+        self.assertTrue(any(m.startswith("WARNING: watcher boot check failed") for m in self.logged))
+
+    def test_status_of_a_boot_rule(self):
+        import json
+        rule = boot_rule()
+        self.check(95, rules=[rule])
+        with mock.patch("watcher.load_rules", lambda force=False: ([rule], False)):
+            status = json.loads(watcher.tool_get_watch_status({}))
+        entry = status["rules"][0]
+        self.assertEqual(entry["source"], "boot")
+        self.assertTrue(entry["fired_for_boot"])
+        self.assertEqual(entry["last_boot_seen"], watcher._stats["boot"]["last_boot_seen"])
+        self.assertIsNone(entry["next_poll_in"])
+        self.assertEqual(entry["window"], 1800)
+
+    def test_status_before_any_check(self):
+        import json
+        rule = boot_rule()
+        with mock.patch("watcher.load_rules", lambda force=False: ([rule], False)):
+            entry = json.loads(watcher.tool_get_watch_status({}))["rules"][0]
+        self.assertFalse(entry["fired_for_boot"])
+        self.assertIsNone(entry["last_boot_seen"])
+
+    def test_test_watch_rule_renders_a_boot_rule(self):
+        import json
+        rule = boot_rule()
+        with mock.patch("watcher.load_rules", lambda force=False: ([rule], False)):
+            out = json.loads(watcher.tool_test_watch_rule({"rule_id": "boot"}))
+        self.assertEqual(out["message"],
+                         "Router booted: watcher test 0.0.0 (0.00.A.0.0-0), up 60s")
+        self.assertTrue(out["dry_run"])
+        self.assertNotIn("sent", out)
+
+
+class StateFileTests(unittest.TestCase):
+
+    def setUp(self):
+        import tempfile
+        self.saved = copy.deepcopy(watcher._state)
+        self.addCleanup(lambda: (watcher._state.clear(), watcher._state.update(self.saved)))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = os.path.join(tmp.name, "watch.json")
+        p = mock.patch.dict(os.environ, {"MCP_WATCH_STATE": self.path})
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch("watcher.syslog", lambda *a: None)
+        p.start()
+        self.addCleanup(p.stop)
+        watcher._state.update({"log": {}, "rci": {}, "cooldown": {}, "boot": {}})
+
+    def test_existing_keys_load_unchanged(self):
+        import json
+        old = {"log": {"anchor": ["0123456789ab"]}, "rci": {"unknown_device": {"k": "h"}},
+               "cooldown": {"r|*": 1700000000.0}}
+        with open(self.path, "w") as f:
+            json.dump(old, f)
+        watcher._load_state()
+        for section, value in old.items():
+            self.assertEqual(watcher._state[section], value)
+        self.assertEqual(watcher._state["boot"], {})
+
+    def test_example_rules_file_loads(self):
+        import json
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "watch_rules.example.json")
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        rules = [watcher._norm_rule(raw, doc["defaults"], i) for i, raw in enumerate(doc["rules"])]
+        boot = [r for r in rules if r["source"] == "boot"]
+        self.assertEqual(len(boot), 1)
+        self.assertTrue(boot[0]["enabled"])
+        self.assertEqual(boot[0]["window"], 1800)
+
+    def test_marker_round_trip(self):
+        watcher._state["boot"] = {"uptime": 95, "release": "0.00.A.0.0-0"}
+        watcher._save_state()
+        watcher._state["boot"] = {}
+        watcher._load_state()
+        self.assertEqual(watcher._state["boot"], {"uptime": 95, "release": "0.00.A.0.0-0"})
+
+
 class StatusTests(WatcherTestCase):
 
     def test_status_carries_log_block_and_error_counters(self):
