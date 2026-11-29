@@ -669,14 +669,17 @@ def _prune_cooldowns():
         del _state["cooldown"][ck]
 
 
-def fire(rule, mapping, event_key):
-    if not _cooldown_ok(rule, event_key):
+def fire(rule, mapping, event_key, retry=False):
+    """Send one event. retry=True is a repeated delivery of an event that
+    already matched: it bypasses the cooldown and is not counted as a match."""
+    if not retry and not _cooldown_ok(rule, event_key):
         return False
     with _lock:
         st = _stats["rules"].setdefault(rule["id"], {
             "matches": 0, "sent": 0, "failed": 0, "last_match": None, "last_error": None})
-        st["matches"] += 1
-        st["last_match"] = _now_str()
+        if not retry:
+            st["matches"] += 1
+            st["last_match"] = _now_str()
     ok, detail = send(rule, mapping)
     with _lock:
         if ok:
@@ -944,15 +947,67 @@ def poll_rci(path, rules):
 # from the router itself, once, when the watcher starts: uptime from
 # show/system, firmware from show/version.
 #
-# Marker in the state file: {"uptime": <uptime at that check>, "release": ...}.
-# A marker present means "this boot", because /tmp does not survive a reboot.
-# A marker with a larger uptime than the router reports now also means a new
-# boot. A boot rule fires when the boot is new and the router has been up for
-# less than the rule's window: a server restart in the same boot stays
-# silent, and so does a first start on a router that has been up for days.
-# The marker is stored in every case.
+# Marker in the state file: {"uptime": <uptime at that check>, "release": ...,
+# "fired": [ids of the rules that fired for this boot]}. A marker present means
+# "this boot", because /tmp does not survive a reboot. A marker with a larger
+# uptime than the router reports now also means a new boot. A boot rule fires
+# when the boot is new and the router has been up for less than the rule's
+# window: a server restart in the same boot stays silent, and so does a first
+# start on a router that has been up for days. The marker is stored in every
+# case.
+#
+# Delivery is retried. After a power cut the router is up before the receiver
+# and before the internet, so the first send often fails. A failed boot event
+# is sent again every BOOT_RETRY_INTERVAL seconds, past the cooldown, until it
+# arrives or BOOT_RETRY_WINDOW seconds have passed since the first attempt.
+# Pending retries live in memory only: a server restart drops them.
 
 BOOT_MESSAGE = "Router booted: ${model} ${title} (${release}), up ${uptime}s"
+BOOT_RETRY_INTERVAL = 60
+BOOT_RETRY_WINDOW = 15 * 60
+
+# rule id -> {"mapping", "key", "first", "next"}
+_boot_retries = {}
+
+
+def _boot_fired(marker):
+    fired = (marker or {}).get("fired")
+    return [str(x) for x in fired] if isinstance(fired, list) else []
+
+
+def _boot_attempt(rule, mapping, key, now, retry):
+    """One delivery attempt of a boot event; schedules or ends the retries."""
+    with _lock:
+        st = _stats["rules"].setdefault(rule["id"], {
+            "matches": 0, "sent": 0, "failed": 0, "last_match": None, "last_error": None})
+        st["boot_attempts"] = st.get("boot_attempts", 0) + 1 if retry else 1
+    ok = fire(rule, mapping, key, retry=retry)
+    if ok:
+        _boot_retries.pop(rule["id"], None)
+        return True
+    entry = _boot_retries.get(rule["id"])
+    if entry is None:
+        entry = _boot_retries[rule["id"]] = {"mapping": mapping, "key": key, "first": now}
+    entry["next"] = now + BOOT_RETRY_INTERVAL
+    if entry["next"] - entry["first"] > BOOT_RETRY_WINDOW:
+        _boot_retries.pop(rule["id"], None)
+        syslog("WARNING: watcher rule '%s': boot event not delivered after %d attempts "
+               "in %d s, giving up" % (rule["id"], st["boot_attempts"], BOOT_RETRY_WINDOW))
+    return False
+
+
+def retry_boot_deliveries(rules, now=None):
+    """Send the boot events whose retry is due. Called from the watcher loop.
+    A retry whose rule is gone or disabled is dropped."""
+    now = time.time() if now is None else now
+    by_id = {r["id"]: r for r in rules if r["enabled"] and r["source"] == "boot"}
+    for rule_id, entry in list(_boot_retries.items()):
+        rule = by_id.get(rule_id)
+        if rule is None:
+            _boot_retries.pop(rule_id, None)
+            continue
+        if now >= entry["next"]:
+            _boot_attempt(rule, entry["mapping"], entry["key"], now, retry=True)
 
 def _uptime_seconds(system):
     try:
@@ -987,23 +1042,22 @@ def check_boot(rules):
         _stats["boot"]["last_boot_seen"] = boot_time
         _stats["boot"]["checked"] = True
 
-    for rule in rules:
-        if not (rule["enabled"] and rule["source"] == "boot"):
-            continue
-        due = new_boot and uptime < rule["window"]
-        with _lock:
-            st = _stats["rules"].setdefault(rule["id"], {
-                "matches": 0, "sent": 0, "failed": 0, "last_match": None, "last_error": None})
-            st["fired_for_boot"] = due
-        if not due:
-            continue
+    due = [r for r in rules if r["enabled"] and r["source"] == "boot"
+           and new_boot and uptime < r["window"]]
+    fired = [] if new_boot else _boot_fired(marker)
+    fired += [r["id"] for r in due if r["id"] not in fired]
+    # Stored before sending: a send can take the whole rule timeout, and a
+    # restart in between must still see this boot as seen.
+    _state["boot"] = {"uptime": uptime, "release": fields["release"], "fired": fired}
+    _save_state()
+
+    now = time.time()
+    for rule in due:
         mapping = {k: _clip(v) for k, v in fields.items()}
         mapping.update(_base_mapping(rule, "boot"))
         mapping["message"] = _subst(str(rule.get("message", BOOT_MESSAGE)), mapping)
-        fire(rule, mapping, "boot:%s" % boot_time)
+        _boot_attempt(rule, mapping, "boot:%s" % boot_time, now, retry=False)
 
-    _state["boot"] = {"uptime": uptime, "release": fields["release"]}
-    _save_state()
     syslog("INFO: watcher boot check: up %ds since %s, %s boot"
            % (uptime, boot_time, "new" if new_boot else "same"))
     return new_boot
@@ -1054,6 +1108,8 @@ def watcher_loop():
             if not _stats["boot"]["checked"] and time.time() >= next_boot_try:
                 next_boot_try = time.time() + BOOT_RETRY
                 try_boot_check(rules)
+            if _boot_retries:
+                retry_boot_deliveries(rules)
             run_cycle(rules)
         except Exception as e:
             _record_error("%s cycle: %s: %s" % (_now_str(), type(e).__name__, mask_secrets(e)))
@@ -1191,13 +1247,16 @@ def tool_get_watch_status(args):
                 entry["next_poll_in"] = max(0, int(_next_run.get("rci:" + r["path"], now) - now))
                 entry["tracked_items"] = len(_state["rci"].get(r["id"]) or {})
             elif r["source"] == "boot":
-                # Checked once at watcher start, not polled. fired_for_boot is
-                # whether this rule fired for the boot seen by that check, in
-                # this server process; sent/failed say whether it arrived.
+                # Checked once at watcher start, not polled. fired_for_boot
+                # comes from the marker, so it survives a server restart in
+                # the same boot; sent/failed, attempts and retry_pending say
+                # whether the call arrived.
                 entry["target"] = "window %ds" % r["window"]
                 entry["window"] = r["window"]
                 entry["last_boot_seen"] = _stats["boot"]["last_boot_seen"]
-                entry["fired_for_boot"] = st.get("fired_for_boot", False)
+                entry["fired_for_boot"] = r["id"] in _boot_fired(_state.get("boot"))
+                entry["retry_pending"] = r["id"] in _boot_retries
+                entry["attempts"] = st.get("boot_attempts", 0)
             out["rules"].append(entry)
     return json.dumps(out, indent=2, ensure_ascii=False)
 

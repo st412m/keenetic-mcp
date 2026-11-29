@@ -182,6 +182,13 @@ class BootTests(WatcherTestCase):
         super().setUp()
         watcher._state["boot"] = {}
         watcher._stats["boot"] = {"last_boot_seen": None, "checked": False}
+        saved = dict(watcher._boot_retries)
+        watcher._boot_retries.clear()
+        self.addCleanup(lambda: (watcher._boot_retries.clear(),
+                                 watcher._boot_retries.update(saved)))
+
+    def fired_for_boot(self, rule_id="boot"):
+        return rule_id in watcher._boot_fired(watcher._state["boot"])
 
     def check(self, uptime, rules=None, marker=None):
         if marker is not None:
@@ -214,14 +221,15 @@ class BootTests(WatcherTestCase):
         self.assertEqual(mapping["hw_id"], "KN-0000")
         self.assertEqual(mapping["event"], "boot")
         self.assertTrue(key.startswith("boot:"))
-        self.assertEqual(watcher._state["boot"], {"uptime": 95, "release": "0.00.A.0.0-0"})
-        self.assertTrue(watcher._stats["rules"]["boot"]["fired_for_boot"])
+        self.assertEqual(watcher._state["boot"],
+                         {"uptime": 95, "release": "0.00.A.0.0-0", "fired": ["boot"]})
+        self.assertTrue(self.fired_for_boot())
 
     def test_marker_with_smaller_uptime_is_silent(self):
         fire = self.check(400, marker={"uptime": 95, "release": "0.00.A.0.0-0"})
         fire.assert_not_called()
         self.assertEqual(watcher._state["boot"]["uptime"], 400)
-        self.assertFalse(watcher._stats["rules"]["boot"]["fired_for_boot"])
+        self.assertFalse(self.fired_for_boot())
 
     def test_marker_with_larger_uptime_is_a_new_boot(self):
         fire = self.check(80, marker={"uptime": 90000, "release": "0.00.A.0.0-0"})
@@ -231,11 +239,36 @@ class BootTests(WatcherTestCase):
     def test_uptime_beyond_window_is_silent_and_stores_the_marker(self):
         fire = self.check(1800)
         fire.assert_not_called()
-        self.assertEqual(watcher._state["boot"], {"uptime": 1800, "release": "0.00.A.0.0-0"})
+        self.assertEqual(watcher._state["boot"],
+                         {"uptime": 1800, "release": "0.00.A.0.0-0", "fired": []})
 
     def test_second_start_in_the_same_boot_is_silent(self):
         self.check(95).assert_called_once()
         self.check(200).assert_not_called()
+
+    def test_fired_survives_a_restart_in_the_same_boot(self):
+        import json
+        rule = boot_rule()
+        self.check(95, rules=[rule])
+        watcher._stats["rules"].clear()            # a new server process
+        watcher._stats["boot"] = {"last_boot_seen": None, "checked": False}
+        self.check(300, rules=[rule]).assert_not_called()
+        self.assertEqual(watcher._state["boot"]["fired"], ["boot"])
+        with mock.patch("watcher.load_rules", lambda force=False: ([rule], False)):
+            entry = json.loads(watcher.tool_get_watch_status({}))["rules"][0]
+        self.assertTrue(entry["fired_for_boot"])
+
+    def test_new_boot_resets_fired(self):
+        self.check(50, rules=[boot_rule(window=10)],
+                   marker={"uptime": 9000, "release": "x", "fired": ["boot"]})
+        self.assertEqual(watcher._state["boot"]["fired"], [])
+
+    def test_old_marker_without_fired(self):
+        fire = self.check(400, marker={"uptime": 95, "release": "0.00.A.0.0-0"})
+        fire.assert_not_called()
+        self.assertEqual(watcher._state["boot"]["fired"], [])
+        for bad in (None, "boot", 5, {"boot": 1}):
+            self.assertEqual(watcher._boot_fired({"uptime": 1, "fired": bad}), [])
 
     def test_window_is_per_rule(self):
         rules = [boot_rule(), boot_rule(id="short", window=60)]
@@ -274,6 +307,8 @@ class BootTests(WatcherTestCase):
         self.assertEqual(entry["last_boot_seen"], watcher._stats["boot"]["last_boot_seen"])
         self.assertIsNone(entry["next_poll_in"])
         self.assertEqual(entry["window"], 1800)
+        self.assertFalse(entry["retry_pending"])
+        self.assertEqual(entry["attempts"], 1)
 
     def test_status_before_any_check(self):
         import json
@@ -292,6 +327,101 @@ class BootTests(WatcherTestCase):
                          "Router booted: watcher test 0.0.0 (0.00.A.0.0-0), up 60s")
         self.assertTrue(out["dry_run"])
         self.assertNotIn("sent", out)
+
+
+class BootRetryTests(WatcherTestCase):
+    """Real fire(), with send() and the clock injected."""
+
+    def setUp(self):
+        super().setUp()
+        watcher._state["boot"] = {}
+        watcher._state["cooldown"] = {}
+        watcher._stats["boot"] = {"last_boot_seen": None, "checked": False}
+        watcher._stats["rules"].clear()
+        saved = dict(watcher._boot_retries)
+        watcher._boot_retries.clear()
+        self.addCleanup(lambda: (watcher._boot_retries.clear(),
+                                 watcher._boot_retries.update(saved)))
+        self.clock = [1_000_000.0]
+        p = mock.patch("watcher.time.time", lambda: self.clock[0])
+        p.start()
+        self.addCleanup(p.stop)
+        self.rule = boot_rule(cooldown=3600)
+        self.results = []
+        self.sent = []
+
+        def fake_send(rule, mapping):
+            self.sent.append(self.clock[0])
+            ok = self.results.pop(0) if self.results else False
+            return ok, "HTTP 200" if ok else "URLError: unreachable"
+        p = mock.patch("watcher.send", fake_send)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def boot(self):
+        answers = {"show/system": {"uptime": "40"}, "show/version": VERSION_DOC}
+        with mock.patch("watcher.fetch_rci", lambda path, timeout=20: answers[path]):
+            watcher.check_boot([self.rule])
+
+    def tick(self, seconds):
+        """Advance the clock second by second, as the watcher loop does."""
+        for _ in range(int(seconds)):
+            self.clock[0] += 1
+            if watcher._boot_retries:
+                watcher.retry_boot_deliveries([self.rule])
+
+    def stats(self):
+        return watcher._stats["rules"]["boot"]
+
+    def test_fail_fail_success(self):
+        self.results = [False, False, True]
+        self.boot()
+        self.assertIn("boot", watcher._boot_retries)
+        self.tick(200)
+        self.assertEqual(len(self.sent), 3)
+        self.assertEqual([t - self.sent[0] for t in self.sent], [0, 60, 120])
+        self.assertEqual(self.stats()["sent"], 1)
+        self.assertEqual(self.stats()["failed"], 2)
+        self.assertEqual(self.stats()["matches"], 1)
+        self.assertEqual(self.stats()["boot_attempts"], 3)
+        self.assertNotIn("boot", watcher._boot_retries)
+        self.assertFalse(any("giving up" in m for m in self.logged))
+
+    def test_always_failing_stops_after_the_window(self):
+        self.boot()
+        self.tick(watcher.BOOT_RETRY_WINDOW + 300)
+        self.assertEqual(len(self.sent), watcher.BOOT_RETRY_WINDOW // watcher.BOOT_RETRY_INTERVAL + 1)
+        self.assertLessEqual(self.sent[-1] - self.sent[0], watcher.BOOT_RETRY_WINDOW)
+        self.assertNotIn("boot", watcher._boot_retries)
+        final = [m for m in self.logged if "giving up" in m]
+        self.assertEqual(len(final), 1, final)
+        self.assertTrue(final[0].startswith("WARNING:"))
+        failed_lines = [m for m in self.logged if "delivery failed" in m]
+        self.assertEqual(len(failed_lines), len(self.sent))
+
+    def test_success_first_time_no_retry(self):
+        self.results = [True]
+        self.boot()
+        self.tick(300)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.stats()["sent"], 1)
+        self.assertEqual(watcher._boot_retries, {})
+
+    def test_status_while_a_retry_is_pending(self):
+        import json
+        self.boot()
+        with mock.patch("watcher.load_rules", lambda force=False: ([self.rule], False)):
+            entry = json.loads(watcher.tool_get_watch_status({}))["rules"][0]
+        self.assertTrue(entry["retry_pending"])
+        self.assertEqual(entry["attempts"], 1)
+        self.assertTrue(entry["fired_for_boot"])
+
+    def test_retry_dropped_when_the_rule_is_gone(self):
+        self.boot()
+        self.clock[0] += 120
+        watcher.retry_boot_deliveries([])
+        self.assertEqual(watcher._boot_retries, {})
+        self.assertEqual(len(self.sent), 1)
 
 
 class StateFileTests(unittest.TestCase):

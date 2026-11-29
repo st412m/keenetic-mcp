@@ -61,11 +61,13 @@ Cooldown here is **per item**.
 
 Fires once per router boot. The watcher's state lives in RAM, so a reboot is otherwise invisible to it: the log and rci sources start from a fresh baseline and report nothing.
 
-The check runs once, when the watcher starts: it reads the uptime (`show/system`) and the firmware (`show/version`) and stores a marker `{"uptime", "release"}` in the state file. A rule fires when the router has been up for less than `window` seconds (default 1800) and the boot is new: there is no marker, or the marker's uptime is larger than the current one. The marker is stored in every case, so a restart of the server in the same boot stays silent, and so does a first start on a router that has been up longer than `window`. If the router cannot be read, the check is retried every 30 s until it succeeds.
+The check runs once, when the watcher starts: it reads the uptime (`show/system`) and the firmware (`show/version`) and stores a marker `{"uptime", "release", "fired"}` in the state file. A rule fires when the router has been up for less than `window` seconds (default 1800) and the boot is new: there is no marker, or the marker's uptime is larger than the current one. The marker is stored in every case, so a restart of the server in the same boot stays silent, and so does a first start on a router that has been up longer than `window`. If the router cannot be read, the check is retried every 30 s until it succeeds.
 
 Placeholders: `${release}` and `${title}` (firmware), `${model}` and `${hw_id}` (from `show/version`), `${uptime}` in seconds, `${boot_time}`, `${mcp_version}`. The default message is `Router booted: ${model} ${title} (${release}), up ${uptime}s`. Nothing is kept across reboots, so a firmware update is not detected as such: the event carries the current firmware and the receiver compares.
 
-`get_watch_status` shows for a boot rule `window`, `last_boot_seen` (the boot time computed at the check) and `fired_for_boot` (whether the rule fired for that boot in the running server; `sent` and `failed` say whether the call arrived).
+A boot event that cannot be delivered is sent again every 60 s, past the cooldown, until it arrives or 15 minutes have passed since the first attempt; pending retries are kept in memory only, so a server restart drops them.
+
+`get_watch_status` shows for a boot rule `window`, `last_boot_seen` (the boot time computed at the check), `fired_for_boot`, `retry_pending` and `attempts`; `sent` and `failed` say whether the call arrived. `fired_for_boot` is read from the marker, which lists the rules that fired for this boot, so it stays true after a server restart in the same boot.
 
 ## Substitution
 
