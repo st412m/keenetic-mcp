@@ -1,8 +1,11 @@
+import gzip
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
+import urllib.request
 from datetime import datetime
 
 import core
@@ -11,6 +14,78 @@ from core import VERSION, _rci_get, rci
 from helpers import (_dhcp_host_entry, _hotspot_access_entry, _intent_error,
     _known_host_entry, _rci_errors, _save_config)
 from tools_network import tool_get_log
+
+
+def _now_str():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+# --- latest release on GitHub ----------------------------------------------
+#
+# A background thread asks GitHub once a day which release is the latest and
+# keeps the answer in memory. get_system_info only reads that cache: the tool
+# itself never calls out. MCP_RELEASE_CHECK=false keeps the thread from
+# starting.
+
+RELEASE_URL = "https://api.github.com/repos/st412m/keenetic-mcp/releases/latest"
+RELEASE_FIRST_DELAY = 60
+RELEASE_INTERVAL = 24 * 3600
+RELEASE_TIMEOUT = 10
+
+_release = {"latest_release": None, "checked_at": None, "error": None}
+_release_lock = threading.Lock()
+
+
+def fetch_latest_release():
+    """tag_name of the latest release. Raises on any failure."""
+    req = urllib.request.Request(RELEASE_URL,
+                                 headers={"User-Agent": "keenetic-mcp/%s" % VERSION})
+    with urllib.request.urlopen(req, timeout=RELEASE_TIMEOUT) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    tag = data.get("tag_name") if isinstance(data, dict) else None
+    if not isinstance(tag, str) or not tag:
+        raise ValueError("no tag_name in the answer")
+    return tag
+
+
+def check_release_once(fetch=None):
+    """One check. A failed check records the error and keeps the last tag
+    that was read successfully."""
+    fetch = fetch or fetch_latest_release
+    try:
+        update = {"latest_release": fetch(), "error": None}
+    except Exception as e:
+        update = {"error": "%s: %s" % (type(e).__name__, e)}
+        syslog("WARNING: release check failed: %s" % update["error"])
+    update["checked_at"] = _now_str()
+    with _release_lock:
+        _release.update(update)
+
+
+def release_check_loop(fetch=None, sleep=time.sleep):
+    """Started as a daemon thread by server.py: first check RELEASE_FIRST_DELAY
+    seconds after start, then every RELEASE_INTERVAL."""
+    sleep(RELEASE_FIRST_DELAY)
+    while True:
+        check_release_once(fetch)
+        sleep(RELEASE_INTERVAL)
+
+
+def release_info():
+    """The release fields of get_system_info's mcp block."""
+    if not core.RELEASE_CHECK:
+        return {"release_check": "disabled"}
+    with _release_lock:
+        state = dict(_release)
+    latest = state["latest_release"]
+    out = {
+        "latest_release": latest,
+        "update_available": bool(latest) and latest != "v%s" % VERSION,
+        "release_checked_at": state["checked_at"],
+    }
+    if state["error"]:
+        out["release_check_error"] = state["error"]
+    return out
 
 
 def tool_get_system_info(args):
@@ -25,6 +100,7 @@ def tool_get_system_info(args):
             time.time() - secs).strftime("%Y-%m-%d %H:%M:%S")
     except (TypeError, ValueError):
         pass
+    extra.update(release_info())
     result["mcp"] = extra
     return json.dumps(result, ensure_ascii=False, indent=2)
 
@@ -408,6 +484,157 @@ def tool_get_media(args):
     return json.dumps(out, ensure_ascii=False, indent=2)
 
 
+# --- Entware state from opkg's own files -----------------------------------
+#
+# opkg itself is never run: it would take its lock file on the USB stick and
+# may go to the network. Its files say enough - the status file lists what is
+# installed, the cached feed lists (gzip, one per feed, refreshed by
+# 'opkg update') list what the feeds offered at that time. A version that
+# differs from the feed is reported as a plain string inequality; no version
+# ordering is claimed.
+
+OPKG_STATUS_FILE = "/opt/lib/opkg/status"
+OPKG_LISTS_DIR = "/opt/var/opkg-lists"
+OPKG_KEY_PACKAGES = ("python3", "curl", "rsync")
+FEED_STALE_DAYS = 30
+
+# path -> ((mtime, size), {package: version}). A feed list is a few hundred
+# KB of gzip; it is parsed once per change of the file, not per call.
+_feed_cache = {}
+
+
+def _control_records(text, fields):
+    """Records of an opkg control-format file (status file, Packages list) as
+    dicts holding only the given fields. Records are separated by blank lines;
+    indented continuation lines are skipped."""
+    records = []
+    current = {}
+    for line in text.splitlines():
+        if not line.strip():
+            if current:
+                records.append(current)
+                current = {}
+            continue
+        if line[0] in " \t":
+            continue
+        key, sep, value = line.partition(":")
+        if sep and key in fields:
+            current[key] = value.strip()
+    if current:
+        records.append(current)
+    return records
+
+
+def installed_packages(path):
+    """{package: version} for every package the status file marks installed.
+    Status is 'want flags state'; the package is on disk when state is
+    'installed', whatever the flags say (ok, user, hold, ...)."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        records = _control_records(f.read(), ("Package", "Version", "Status"))
+    out = {}
+    for r in records:
+        status = r.get("Status", "").split()
+        if r.get("Package") and status and status[-1] == "installed":
+            out[r["Package"]] = r.get("Version", "")
+    return out
+
+
+def _read_list(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    return raw.decode("utf-8", "replace")
+
+
+def feed_versions(path):
+    """{package: version} of one cached feed list, cached by mtime and size."""
+    st = os.stat(path)
+    key = (st.st_mtime, st.st_size)
+    cached = _feed_cache.get(path)
+    if cached and cached[0] == key:
+        return cached[1]
+    versions = {}
+    for r in _control_records(_read_list(path), ("Package", "Version")):
+        if r.get("Package"):
+            versions.setdefault(r["Package"], r.get("Version", ""))
+    _feed_cache[path] = (key, versions)
+    return versions
+
+
+def _packages_field(installed, all_packages):
+    if isinstance(installed, Exception):
+        return {"error": "%s: %s" % (type(installed).__name__, installed)}
+    out = {"installed": len(installed),
+           "key": {name: installed.get(name) for name in OPKG_KEY_PACKAGES}}
+    if all_packages:
+        out["all"] = [{"name": n, "version": v} for n, v in sorted(installed.items())]
+    return out
+
+
+def _feed_field(installed, lists_dir, now):
+    try:
+        names = sorted(n for n in os.listdir(lists_dir)
+                       if os.path.isfile(os.path.join(lists_dir, n)))
+    except Exception as e:
+        return {"error": "%s: %s" % (type(e).__name__, e)}
+    lists = []
+    feeds = []
+    for name in names:
+        path = os.path.join(lists_dir, name)
+        try:
+            mtime = os.stat(path).st_mtime
+            versions = feed_versions(path)
+        except Exception as e:
+            lists.append({"name": name, "error": "%s: %s" % (type(e).__name__, e)})
+            continue
+        lists.append({
+            "name": name,
+            "updated": datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M:%S"),
+            "age_days": int((now - mtime) // 86400),
+        })
+        feeds.append(versions)
+    out = {"lists": lists}
+    if isinstance(installed, Exception):
+        out["differs"] = {"error": "installed packages unknown: %s: %s"
+                                   % (type(installed).__name__, installed)}
+    else:
+        differs = []
+        for pkg, version in sorted(installed.items()):
+            offered = [f[pkg] for f in feeds if pkg in f]
+            if offered and version not in offered:
+                differs.append({"name": pkg, "installed": version, "feed": offered[0]})
+        out["differs"] = differs
+    ages = [entry["age_days"] for entry in lists if "age_days" in entry]
+    if ages and min(ages) > FEED_STALE_DAYS:
+        out["hint"] = ("Feed lists are %d days old: run 'opkg update' to refresh "
+                       "them before trusting 'differs'." % min(ages))
+    return out
+
+
+def entware_state(all_packages=False, status_file=None, lists_dir=None, now=None):
+    """python, packages and feed fields of get_opkg_status. Never raises: a
+    file that cannot be read or parsed turns its field into {"error": ...}."""
+    status_file = status_file or OPKG_STATUS_FILE
+    lists_dir = lists_dir or OPKG_LISTS_DIR
+    now = time.time() if now is None else now
+    try:
+        import ssl  # noqa: F401
+        has_ssl = True
+    except ImportError:
+        has_ssl = False
+    try:
+        installed = installed_packages(status_file)
+    except Exception as e:
+        installed = e
+    return {
+        "python": {"version": sys.version.split()[0], "executable": sys.executable,
+                   "ssl": has_ssl},
+        "packages": _packages_field(installed, all_packages),
+        "feed": _feed_field(installed, lists_dir, now),
+    }
+
+
 def tool_get_opkg_status(args):
     try:
         info = json.loads(_rci_get("opkg"))
@@ -425,6 +652,10 @@ def tool_get_opkg_status(args):
                           "in the web UI (OPKG page) or with 'opkg disk' in the "
                           "router CLI. Do NOT do it over an Entware SSH session: "
                           "dropbear lives on /opt and would kill its own session.")
+    all_packages = args.get("all_packages", False)
+    if isinstance(all_packages, str):
+        all_packages = all_packages.strip().lower() in ("1", "true", "yes", "on")
+    result.update(entware_state(all_packages=bool(all_packages)))
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 

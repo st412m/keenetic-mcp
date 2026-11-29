@@ -28,6 +28,7 @@ The server logs in only when the router asks for it. With the local RCI it never
 | `MCP_SECRET` | `changeme` | Secret token in the URL path. All routes are under `/<MCP_SECRET>`. The installer writes a random 32-character value |
 | `MCP_PORT` | `9584` | TCP port the server listens on. Always self-protected from the write tools |
 | `MCP_PROXY_NAME` | `keenetic-mcp` | KeenDNS proxy name this server is published under. Always self-protected from the write tools. The installer writes the copy's name (`KM_NAME`) |
+| `MCP_RELEASE_CHECK` | `true` | Once a day, a background thread asks GitHub for the latest keenetic-mcp release; `get_system_info` shows it. `false` turns the check off |
 
 ## Router config backup
 

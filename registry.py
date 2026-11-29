@@ -136,7 +136,7 @@ WRITE_TOOLS = {
 TOOLS = {
     "get_system_info": {
         **meta("Get system info", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Router firmware, model, uptime, CPU load and memory, plus this server's version and boot time. Internet connection and external IP are in get_internet_status.",
+        "description": "Router firmware, model, uptime, CPU load and memory, plus this server's version, boot time and the latest keenetic-mcp release on GitHub (checked in the background once a day; MCP_RELEASE_CHECK=false turns it off). Internet connection and external IP are in get_internet_status.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_system_info,
     },
@@ -430,8 +430,10 @@ TOOLS = {
     },
     "get_opkg_status": {
         **meta("Get Entware status", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Entware/OPKG state: which drive is bound, the initrc path, and whether /opt is actually mounted. If opt_mounted is false, keenetic-mcp itself is running on borrowed time.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "description": "Entware/OPKG state: which drive is bound, the initrc path, whether /opt is actually mounted, the Python running this server, and package data read from opkg's own files - installed versions, age of the cached feed lists, packages whose version differs from those lists. opkg itself is not run and nothing is installed. If opt_mounted is false, keenetic-mcp itself is running on borrowed time. Drive health: get_media.",
+        "inputSchema": {"type": "object", "properties": {
+            "all_packages": {"type": "boolean", "description": "Include the full list of installed packages (default false)"},
+        }},
         "fn": tool_get_opkg_status,
     },
     "list_backups": {

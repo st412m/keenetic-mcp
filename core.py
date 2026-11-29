@@ -81,6 +81,10 @@ WATCH_RULES = "watch_rules.json"
 WATCH_STATE = "/tmp/keenetic-mcp-watch.json"
 WATCH_INTERVAL = 10
 
+# Background check of the latest release on GitHub, once a day; the result is
+# shown by get_system_info. MCP_RELEASE_CHECK=false turns it off.
+RELEASE_CHECK = True
+
 
 def _csv(value):
     return [x.strip() for x in str(value or "").split(",") if x.strip()]
@@ -94,6 +98,7 @@ def load_env():
     global PROTECTED_PORTS, PROTECTED_PROXY_NAMES, PROTECTED_UPSTREAMS
     global HTTP_TOOLS_ENABLED, HTTP_TOOL_ALLOWLIST
     global WATCH_ENABLED, WATCH_RULES, WATCH_STATE, WATCH_INTERVAL
+    global RELEASE_CHECK
 
     env_file = os.path.join(os.path.dirname(__file__), ".env")
     if os.path.exists(env_file):
@@ -157,6 +162,8 @@ def load_env():
         WATCH_INTERVAL = max(2, int(os.environ.get("MCP_WATCH_INTERVAL", str(WATCH_INTERVAL))))
     except ValueError:
         pass
+
+    RELEASE_CHECK = os.environ.get("MCP_RELEASE_CHECK", "true").strip().lower() != "false"
 
 
 def auth():

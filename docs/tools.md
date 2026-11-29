@@ -4,7 +4,7 @@ Full reference for all 49 tools: what each one returns, and the rules the write 
 
 ## System monitoring
 
-- `get_system_info` — the router itself: firmware, model, uptime, CPU load, memory usage. Also returns an `mcp` block with `mcp_server_version`, `uptime_human` and `boot_time`, the exact reboot timestamp. The internet connection is in `get_internet_status`
+- `get_system_info` — the router itself: firmware, model, uptime, CPU load, memory usage. Also returns an `mcp` block with `mcp_server_version`, `uptime_human` and `boot_time`, the exact reboot timestamp, and the latest keenetic-mcp release on GitHub: `latest_release`, `update_available` (true only when the latest tag differs from `v<mcp_server_version>`), `release_checked_at`, and `release_check_error` after a failed check. The check runs in the background once a day, the first one 60 s after start; the tool only reads its result. With `MCP_RELEASE_CHECK=false` the block carries `"release_check": "disabled"` instead. The internet connection is in `get_internet_status`
 - `get_internet_status` — internet connections that are up: address (the external IP), uptime, default-route flag, priority. Every interface, up or down, is in `get_interfaces`
 - `get_interfaces` — every network interface as the router reports it (`show interface`): state, link, addresses, uptime, port speed. It carries no byte counters
 - `get_traffic` — traffic per client, from the router's host table: total rx/tx bytes over all active clients and the top 10 clients by volume. It is not a per-interface counter
@@ -145,7 +145,11 @@ Mesh extender clients are fully visible in `get_clients` and `get_wifi_stations`
 ## Storage and Entware
 
 - `get_media` — internal flash and USB drives: partition UUID, label, filesystem, state, free space and which subsystem uses the partition (e.g. `opkg`). Use it to check whether the Entware drive is healthy
-- `get_opkg_status` — which drive OPKG is bound to, the initrc path, and whether `/opt` is **actually mounted**. `opt_mounted: false` means the server is running on an unmounted `/opt`; see [troubleshooting.md](troubleshooting.md)
+- `get_opkg_status` — which drive OPKG is bound to, the initrc path, and whether `/opt` is **actually mounted**. `opt_mounted: false` means the server is running on an unmounted `/opt`; see [troubleshooting.md](troubleshooting.md). It also reports, read from opkg's own files without running `opkg`:
+  - `python` — version and path of the Python running this server, and whether it has `ssl`
+  - `packages` — the number of installed packages (`/opt/lib/opkg/status`) and the versions of `python3`, `curl` and `rsync`; with `all_packages: true` also the full list under `all`
+  - `feed` — every cached feed list in `/opt/var/opkg-lists/` with the time it was last refreshed by `opkg update` and its age in days, and `differs`: installed packages whose version string differs from the one in those lists. The comparison is string inequality, not "newer"; a package in no list is not compared. Lists older than 30 days add a `hint` to run `opkg update` first
+  - A file that cannot be read turns its field into `{"error": ...}`; the tool itself does not fail
 
 ## Backups and management
 

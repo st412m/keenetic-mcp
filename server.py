@@ -7,7 +7,7 @@ from urllib.parse import urlsplit, parse_qs, unquote
 import core
 from core import load_env, auth, VERSION
 from backup import syslog, backup_scheduler
-from tools_system import dump_log_to_nas, tool_reboot
+from tools_system import dump_log_to_nas, release_check_loop, tool_reboot
 from registry import TOOLS, call_tool
 import http_tools
 import watcher
@@ -318,6 +318,12 @@ if __name__ == "__main__":
         threading.Thread(target=backup_scheduler, daemon=True).start()
     else:
         syslog("INFO: backup disabled (BACKUP_ENABLED=false)")
+
+    if core.RELEASE_CHECK:
+        syslog("INFO: release check enabled, once a day against GitHub")
+        threading.Thread(target=release_check_loop, daemon=True).start()
+    else:
+        syslog("INFO: release check disabled (MCP_RELEASE_CHECK=false)")
 
     if core.HTTP_TOOLS_ENABLED:
         extra = sorted(core.HTTP_TOOL_ALLOWLIST & http_tools.MUTATING_TOOLS)
