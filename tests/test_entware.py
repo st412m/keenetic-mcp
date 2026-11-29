@@ -250,6 +250,37 @@ class ReleaseCheckTests(unittest.TestCase):
         tools_system.check_release_once(lambda: "v2.11.0")
         self.assertFalse(tools_system.release_info()["update_available"])
 
+    def test_update_available_means_newer(self):
+        # This server is 2.11.0 (patched in setUp).
+        cases = [("v2.10.0", False), ("v2.11.0", False), ("2.11.0", False),
+                 ("v2.11.1", True), ("v2.12.0", True), ("v3.0.0", True),
+                 ("v2.9.9", False), ("v2.100.0", True)]
+        for tag, expected in cases:
+            with self.subTest(tag=tag):
+                tools_system.check_release_once(lambda: tag)
+                info = tools_system.release_info()
+                self.assertIs(info["update_available"], expected)
+                self.assertNotIn("release_compare", info)
+
+    def test_unparsable_version_is_null(self):
+        for tag in ("v2.12.0-rc1", "latest", "vv2.12.0", "v2.12", "v2.12.0.1", "v2.12.0\n"):
+            with self.subTest(tag=tag):
+                tools_system.check_release_once(lambda: tag)
+                info = tools_system.release_info()
+                self.assertIsNone(info["update_available"])
+                self.assertEqual(info["release_compare"], "unparsable")
+        with mock.patch("tools_system.VERSION", "2.11.0-dev"):
+            tools_system.check_release_once(lambda: "v2.12.0")
+            info = tools_system.release_info()
+        self.assertIsNone(info["update_available"])
+        self.assertEqual(info["release_compare"], "unparsable")
+
+    def test_parse_version(self):
+        self.assertEqual(tools_system.parse_version("v2.11.0"), (2, 11, 0))
+        self.assertEqual(tools_system.parse_version("2.11.0"), (2, 11, 0))
+        for bad in (None, "", "v", "2.11", "2.11.0-rc1", "v 2.11.0", "٢.11.0"):
+            self.assertIsNone(tools_system.parse_version(bad), bad)
+
     def test_not_checked_yet(self):
         info = tools_system.release_info()
         self.assertEqual(info, {"latest_release": None, "update_available": False,

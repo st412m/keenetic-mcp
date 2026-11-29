@@ -1,6 +1,7 @@
 import gzip
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -71,8 +72,22 @@ def release_check_loop(fetch=None, sleep=time.sleep):
         sleep(RELEASE_INTERVAL)
 
 
+_VERSION_RE = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)")
+
+
+def parse_version(text):
+    """'vX.Y.Z' or 'X.Y.Z' as a tuple of ints; None for anything else,
+    a pre-release suffix included."""
+    if not isinstance(text, str):
+        return None
+    m = _VERSION_RE.fullmatch(text[1:] if text.startswith("v") else text)
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
 def release_info():
-    """The release fields of get_system_info's mcp block."""
+    """The release fields of get_system_info's mcp block. update_available
+    is true only when the latest release is newer than this server, and null
+    when either version cannot be compared."""
     if not core.RELEASE_CHECK:
         return {"release_check": "disabled"}
     with _release_lock:
@@ -80,9 +95,16 @@ def release_info():
     latest = state["latest_release"]
     out = {
         "latest_release": latest,
-        "update_available": bool(latest) and latest != "v%s" % VERSION,
+        "update_available": False,
         "release_checked_at": state["checked_at"],
     }
+    if latest:
+        latest_v, current_v = parse_version(latest), parse_version(VERSION)
+        if latest_v is None or current_v is None:
+            out["update_available"] = None
+            out["release_compare"] = "unparsable"
+        else:
+            out["update_available"] = latest_v > current_v
     if state["error"]:
         out["release_check_error"] = state["error"]
     return out

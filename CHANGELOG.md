@@ -2,6 +2,11 @@
 
 Tool counts are stated as `before -> after`. Dates are MSK.
 
+## 2.11.1 — 2026-11-29
+
+### Fixed
+- `get_system_info`: `update_available` was true on a server newer than the latest release. It is now true only when the latest release is newer, and `null` with `"release_compare": "unparsable"` when a version cannot be compared.
+
 ## 2.11.0 — 2026-11-29
 
 A request body limit, a socket timeout, Entware and release information in the existing tools, and a watcher event for the router's own boot. Tool count unchanged.
