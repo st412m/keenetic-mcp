@@ -1,6 +1,7 @@
 import json
 import http.server
 import threading
+import time
 from urllib.parse import urlsplit, parse_qs, unquote
 
 import core
@@ -16,6 +17,19 @@ import watcher
 # structuredContent and outputSchema are not implemented.
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
+
+# Request body limits. A body up to MAX_BODY is read into memory. A larger one
+# up to MAX_BODY + DRAIN_BYTES is read and discarded within DRAIN_SECONDS and
+# answered 413: closing a socket with unread data in its receive buffer sends a
+# reset, and the client would lose the response. A body declared larger than
+# that is answered 413 without reading it.
+MAX_BODY = 1024 * 1024
+DRAIN_BYTES = 4 * 1024 * 1024
+DRAIN_SECONDS = 5
+READ_CHUNK = 64 * 1024
+
+TOO_LARGE = {"jsonrpc": "2.0", "id": None, "error": {
+    "code": -32600, "message": "Request body too large (limit %d bytes)" % MAX_BODY}}
 
 
 def negotiate_protocol_version(requested):
@@ -118,24 +132,92 @@ def startup_login():
 
 
 class MCPHandler(http.server.BaseHTTPRequestHandler):
+    # Socket timeout per read and write. The server is single-threaded: a
+    # client that stops sending is dropped after this many seconds instead of
+    # holding every other caller.
+    timeout = 30
+
     def log_message(self, format, *args):
         pass
 
+    def _send(self, code, body=b"", content_type=None, close=False):
+        """Every response goes out through here, so every one carries
+        Content-Length."""
+        self.send_response(code)
+        if content_type:
+            self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        if close:
+            self.send_header("Connection", "close")
+            self.close_connection = True
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
     def _send_json(self, code, payload):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        self._send(code, body, "application/json; charset=utf-8")
 
     def _send_text(self, code, text):
         body = str(text).encode("utf-8", "replace")
-        self.send_response(code)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        self._send(code, body, "text/plain; charset=utf-8")
+
+    def _client(self):
+        return str(self.client_address[0]) if self.client_address else "?"
+
+    def _read_within(self, length, seconds, keep):
+        """Read up to length bytes, all of them within seconds - one deadline
+        for the whole body, not per recv, so a client sending a byte at a time
+        cannot hold the thread. Returns (data, complete): data is what was read
+        (empty when keep is false); complete is False when the deadline passed,
+        True when length bytes arrived or the client closed its side."""
+        deadline = time.monotonic() + seconds
+        conn = getattr(self, "connection", None)
+        data = bytearray()
+        left = length
+        try:
+            while left > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return data, False
+                if conn is not None:
+                    conn.settimeout(min(remaining, self.timeout))
+                chunk = self.rfile.read1(min(left, READ_CHUNK))
+                if not chunk:
+                    break
+                left -= len(chunk)
+                if keep:
+                    data += chunk
+        except TimeoutError:
+            return data, False
+        return data, True
+
+    def _drain(self, length):
+        """Read and discard length bytes within DRAIN_SECONDS. Returns False
+        when the time budget ran out."""
+        return self._read_within(length, DRAIN_SECONDS, keep=False)[1]
+
+    def _declared_length(self):
+        try:
+            return int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            return -1
+
+    def _refuse(self, code, length, payload=None):
+        """Answer code without processing the body: a body within
+        MAX_BODY + DRAIN_BYTES is drained first, a larger one is not read at
+        all. Returns False when the drain ran out of time and the connection
+        was closed without an answer."""
+        if MAX_BODY + DRAIN_BYTES >= length > 0 and not self._drain(length):
+            self.close_connection = True
+            syslog("WARNING: POST from %s: body of %d bytes not received within %s s, "
+                   "connection closed" % (self._client(), length, DRAIN_SECONDS))
+            return False
+        if payload is None:
+            self._send(code, close=True)
+        else:
+            self._send(code, json.dumps(payload).encode(), "application/json", close=True)
+        return True
 
     def do_GET(self):
         parts = urlsplit(self.path)
@@ -185,37 +267,40 @@ class MCPHandler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 ok, msg, code = False, str(e), 500
             syslog(f"WARNING: HTTP reboot trigger -> {msg} (log_synced={log_synced})")
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"ok": ok, "log_synced": log_synced, "result": msg}).encode())
+            body = json.dumps({"ok": ok, "log_synced": log_synced, "result": msg}).encode()
+            self._send(code, body, "application/json")
         else:
-            self.send_response(404)
-            self.end_headers()
+            self._send(404)
 
     def do_POST(self):
+        length = self._declared_length()
+
         if not self.path.startswith(f"/{core.SECRET}"):
-            self.send_response(403)
-            self.end_headers()
+            self._refuse(403, length)
             return
 
-        try:
-            length = int(self.headers.get("Content-Length", 0))
-        except ValueError:
-            length = -1
-        # A negative length would make read() wait for the client to hang up.
-        raw_body = self.rfile.read(length) if length >= 0 else None
+        if length > MAX_BODY:
+            if self._refuse(413, length, TOO_LARGE):
+                syslog("WARNING: POST from %s: body of %d bytes refused with 413 (limit %d)"
+                       % (self._client(), length, MAX_BODY))
+            return
+
+        # A negative length is unusable: handle_post gets None and answers 400.
+        raw_body = None
+        if length >= 0:
+            data, complete = self._read_within(length, self.timeout, keep=True)
+            if not complete:
+                self.close_connection = True
+                syslog("WARNING: POST from %s: body of %d bytes timed out after %s s, "
+                       "connection closed" % (self._client(), length, self.timeout))
+                return
+            raw_body = bytes(data)
         code, response = handle_post(raw_body, self.headers.get("MCP-Protocol-Version"))
 
         if response is None:
-            self.send_response(code)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            self._send(code)
             return
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(json.dumps(response).encode())
+        self._send(code, json.dumps(response).encode(), "application/json")
 
 
 if __name__ == "__main__":
