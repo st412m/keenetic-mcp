@@ -205,8 +205,8 @@ def tool_rci_query(args):
     config_tree = bool(args.get("config_tree"))
     path = args.get("path", "").strip().strip("/")
     if not path:
-        return ("Error: path required. Examples: 'system', 'media', 'clock', "
-                "'schedule', 'dns-proxy', 'interface/GigabitEthernet1'")
+        return ("Error: path required. Examples: 'system', 'schedule', 'media', "
+                "'last-change', 'interface/GigabitEthernet1'")
     path = path.replace("..", "").strip("/")
     low = path.lower()
     for bad in RCI_GET_BLACKLIST:

@@ -422,9 +422,9 @@ def tool_get_opkg_status(args):
     result = {"opkg": info, "opt_mounted": mounted}
     if not mounted:
         result["hint"] = ("/opt is NOT mounted - Entware is down. Rebind the drive "
-                          "from Home Assistant (shell_command.keenetic_opkg_rebind) "
-                          "or via the web UI. Do NOT do it over SSH: dropbear lives "
-                          "on /opt and would kill its own session.")
+                          "in the web UI (OPKG page) or with 'opkg disk' in the "
+                          "router CLI. Do NOT do it over an Entware SSH session: "
+                          "dropbear lives on /opt and would kill its own session.")
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 

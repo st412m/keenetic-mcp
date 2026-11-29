@@ -142,13 +142,13 @@ TOOLS = {
     },
     "get_clients": {
         **meta("List clients", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Get list of connected clients (devices) in the network. Each client includes a 'node' field (controller/extender) indicating which mesh node it is connected to.",
+        "description": "Every host in the router's host table, wired and Wi-Fi, active or not: name, MAC, IP, mesh node, access point, link, uptime, traffic, signal, registration and access. Only active unregistered devices: get_unregistered_clients; Wi-Fi association details per station: get_wifi_stations.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_clients,
     },
     "get_unregistered_clients": {
         **meta("List unregistered clients", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Get list of active but unregistered (unknown) devices in the network",
+        "description": "Active devices that are not registered (unknown to the router), with first and last seen. Register one with register_client; the full host list is get_clients.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_unregistered_clients,
     },
@@ -160,7 +160,7 @@ TOOLS = {
     },
     "get_interfaces": {
         **meta("Get interfaces", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Get network interfaces status and traffic stats",
+        "description": "Every network interface as the router reports it (show interface): state, link, addresses, uptime, port speed. No byte counters: traffic per client is in get_traffic; only the internet uplinks that are up are in get_internet_status.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_interfaces,
     },
@@ -183,37 +183,37 @@ TOOLS = {
     },
     "get_wifi": {
         **meta("Get Wi-Fi status", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Get WiFi radio status: channel, bandwidth, bitrate, temperature, connected stations count",
+        "description": "Wi-Fi radios: channel, bandwidth, bitrate, temperature, number of connected stations. The stations themselves: get_wifi_stations; nearby networks: get_site_survey.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_wifi,
     },
     "get_wifi_stations": {
         **meta("List Wi-Fi stations", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Get currently associated WiFi stations with signal strength, traffic, device name and mesh node (controller/extender)",
+        "description": "Wi-Fi stations associated right now, with signal strength, traffic, device name and mesh node (controller/extender). Wired devices and inactive hosts are in get_clients.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_wifi_stations,
     },
     "get_traffic": {
         **meta("Get traffic summary", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Get traffic summary for all active network interfaces (rx/tx bytes)",
+        "description": "Traffic per client: total rx/tx bytes over all active clients and the top 10 clients by volume, from the router's host table. Interface state and addresses are in get_interfaces; internet uplinks in get_internet_status.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_traffic,
     },
     "get_internet_status": {
         **meta("Get internet status", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Internet connections that are up: address (the external IP), uptime, default-route flag, priority. Firmware, load and uptime of the router itself are in get_system_info.",
+        "description": "Internet connections that are up: address (the external IP), uptime, default-route flag, priority. Firmware, load and uptime of the router itself are in get_system_info. All interfaces, up or down: get_interfaces.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_internet_status,
     },
     "get_site_survey": {
         **meta("Scan nearby Wi-Fi networks", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Scan and list nearby WiFi networks",
+        "description": "Scan and list nearby Wi-Fi networks seen by the router's radios. A channel recommendation from the same scan: get_channel_analysis.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_site_survey,
     },
     "get_channel_analysis": {
         **meta("Analyze Wi-Fi channels", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Analyze WiFi channel congestion and recommend the least busy channel",
+        "description": "Scan nearby Wi-Fi networks, rank channels by congestion and recommend the least busy one. The raw list of networks: get_site_survey.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_channel_analysis,
     },
@@ -240,7 +240,7 @@ TOOLS = {
     },
     "register_client": {
         **meta("Register client", read_only=False, destructive=True, idempotent=True, open_world=False),
-        "description": "Register a device by MAC address, assign a name and optionally a static IP",
+        "description": "Register a device by MAC address and give it a name. With ip, also pins a static DHCP reservation - the same record set_dhcp_host writes, but at once, without dry_run. Change the name or IP later with update_client.",
         "inputSchema": {"type": "object", "properties": {
             "mac": {"type": "string", "description": "MAC address, e.g. aa:bb:cc:dd:ee:ff"},
             "name": {"type": "string", "description": "Device name"},
@@ -250,7 +250,7 @@ TOOLS = {
     },
     "update_client": {
         **meta("Update client", read_only=False, destructive=True, idempotent=True, open_world=False),
-        "description": "Update name or static IP of a registered device",
+        "description": "Change the name or the static IP of a registered device. ip rewrites the DHCP reservation (the record set_dhcp_host writes) at once, without dry_run.",
         "inputSchema": {"type": "object", "properties": {
             "mac": {"type": "string", "description": "MAC address, e.g. aa:bb:cc:dd:ee:ff"},
             "name": {"type": "string", "description": "New device name"},
@@ -298,7 +298,7 @@ TOOLS = {
     },
     "backup_config": {
         **meta("Back up router config", read_only=False, destructive=True, idempotent=False, open_world=False),
-        "description": "Manually trigger a router config backup right now",
+        "description": "Start a router config backup now, to the NAS over rsync (or to the local backup path when rsync is not configured). Returns at once, before the copy is done: confirm the file with list_backups. This server's own files (.env, watch rules, init script) are backed up by backup_mcp_config.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_backup_config,
     },
@@ -310,7 +310,8 @@ TOOLS = {
             "the mcp-config/ mirror every run and writes a dated snapshot only "
             "when the content changed. Runs synchronously and reports what "
             "happened, including a round-trip md5 check of the mirror. Staging "
-            "is in /tmp (RAM): nothing is written to the USB stick."
+            "is in /tmp (RAM): nothing is written to the USB stick. The router's "
+            "own config: backup_config."
         ),
         "inputSchema": {"type": "object", "properties": {
             "verify": {"type": "boolean", "description": "Read the mirror back and compare md5 (default true)"},
@@ -326,13 +327,17 @@ TOOLS = {
     "rci_query": {
         **meta("Query RCI tree", read_only=True, destructive=False, idempotent=True, open_world=False),
         "description": (
-            "Raw READ-ONLY query against the router's RCI tree. Performs GET "
-            "/rci/show/<path> - it cannot write, because writing requires a POST "
-            "body and this tool never sends one. Use it to explore state that has "
-            "no dedicated tool yet. Useful paths: 'clock', 'schedule', 'dns-proxy', "
-            "'media', 'ntp', 'ip/hotspot', 'interface/GigabitEthernet1', "
-            "'components', 'ndns', 'update'. Blacklisted: running-config (use "
-            "get_config), crypto, ppp, user."
+            "Raw READ-ONLY query against the router's RCI tree, answered as JSON. "
+            "Performs GET /rci/show/<path> (live state), or GET /rci/<path> with "
+            "config_tree (the configuration as a tree, in the shape the write "
+            "tools send); it cannot write, because writing requires a POST body "
+            "and this tool never sends one. Use it for state that has no "
+            "dedicated tool; the config as text lines is get_config. Paths that "
+            "answer on KeeneticOS 5.1: 'schedule', 'media', 'last-change', "
+            "'ip/hotspot', 'interface/<name>' (e.g. 'interface/GigabitEthernet1'); "
+            "with config_tree: 'ip/static', 'ip/dhcp/host', 'known/host', "
+            "'ip/host', 'opkg'. Blacklisted: running-config (use get_config), "
+            "crypto, ppp, user."
         ),
         "inputSchema": {
             "type": "object",
@@ -347,11 +352,14 @@ TOOLS = {
     "get_config": {
         **meta("Read running config", read_only=True, destructive=False, idempotent=True, open_world=False),
         "description": (
-            "Read the router's running-config with an optional regex filter. "
+            "Read the router's running-config as text lines, with an optional "
+            "regex filter. "
             "Secrets (md5/nthash/psk/password/private-key) are masked unless "
             "include_secrets is true. Examples: filter='ip static' for port "
             "forwarding, 'access-list' for firewall, 'ip dhcp host' for static "
-            "reservations, 'ip http proxy' for KeenDNS."
+            "reservations, 'ip http proxy' for KeenDNS. A setting as a JSON "
+            "tree: rci_query; when the config was last saved: get_config_state; "
+            "what is not saved yet: diff_saved_config."
         ),
         "inputSchema": {
             "type": "object",
@@ -372,7 +380,8 @@ TOOLS = {
             "landed on disk. The raw fail-safe block is included as-is, but "
             "its 'unsaved' field is NOT a save indicator - it can read false "
             "while a save is still in flight. Compare 'checksum' across two "
-            "calls instead."
+            "calls instead. The config text itself: get_config; the unsaved "
+            "lines: diff_saved_config."
         ),
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_config_state,
@@ -415,7 +424,7 @@ TOOLS = {
     },
     "get_media": {
         **meta("Get storage overview", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Storage overview: internal flash and USB drives with partition UUID, label, filesystem, state, free space and which subsystem uses them (e.g. opkg). Use it to check whether the Entware drive is healthy.",
+        "description": "Storage overview: internal flash and USB drives with partition UUID, label, filesystem, state, free space and which subsystem uses them (e.g. opkg). Use it to check whether the Entware drive is healthy. Entware itself (bound drive, mount, Python, packages): get_opkg_status.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_media,
     },
@@ -427,7 +436,7 @@ TOOLS = {
     },
     "list_backups": {
         **meta("List backups on NAS", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "List config backup files already present on the NAS (rsync --list-only). Confirms that scheduled backups actually arrived.",
+        "description": "List the files already on the NAS backup path (rsync --list-only): router config backups, log dumps and this server's config snapshots. Confirms that scheduled backups actually arrived.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_list_backups,
     },

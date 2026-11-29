@@ -5,26 +5,26 @@ Full reference for all 49 tools: what each one returns, and the rules the write 
 ## System monitoring
 
 - `get_system_info` — the router itself: firmware, model, uptime, CPU load, memory usage. Also returns an `mcp` block with `mcp_server_version`, `uptime_human` and `boot_time`, the exact reboot timestamp. The internet connection is in `get_internet_status`
-- `get_internet_status` — internet connections that are up: address (the external IP), uptime, default-route flag, priority
-- `get_interfaces` — all network interfaces status and configuration
-- `get_traffic` — top clients by traffic with total rx/tx summary. Aggregates rx/tx from active clients and shows the top 10 by usage
+- `get_internet_status` — internet connections that are up: address (the external IP), uptime, default-route flag, priority. Every interface, up or down, is in `get_interfaces`
+- `get_interfaces` — every network interface as the router reports it (`show interface`): state, link, addresses, uptime, port speed. It carries no byte counters
+- `get_traffic` — traffic per client, from the router's host table: total rx/tx bytes over all active clients and the top 10 clients by volume. It is not a per-interface counter
 - `get_vpn_status` — status of all VPN interfaces (WireGuard, IPsec, L2TP, PPTP) with peer details
 
 ## WiFi
 
 - `get_wifi` — WiFi radio status: channel, bandwidth, bitrate, temperature, connected stations count. Uses `show interface`; NDMS 5.x has no `show wireless` endpoint
 - `get_wifi_stations` — currently connected WiFi stations with signal strength (RSSI), speed, traffic and mesh node (controller/extender)
-- `get_site_survey` — scan nearby WiFi networks
-- `get_channel_analysis` — analyze WiFi channel congestion and recommend the least busy channel for 2.4GHz and 5GHz. Uses site survey data
+- `get_site_survey` — scan nearby WiFi networks seen by the router's radios
+- `get_channel_analysis` — the same scan, with channels ranked by congestion and the least busy channel recommended for 2.4GHz and 5GHz
 
 ## Clients
 
-- `get_clients` — all devices in the network with IP, MAC, signal, traffic and mesh node (controller/extender)
-- `get_unregistered_clients` — active devices not yet registered in the router (unknown devices)
+- `get_clients` — every host in the router's host table, wired and Wi-Fi, active or not: name, MAC, IP, mesh node (controller/extender), access point, link, uptime, traffic, signal, registration and access
+- `get_unregistered_clients` — active devices not yet registered in the router (unknown devices), with first and last seen
 - `get_dhcp_leases` — devices holding a lease from the DHCP pool, with expiry time. Fixed reservations are not leases and are in `get_dhcp_static`
 - `get_dhcp_static` — static DHCP reservations (`ip dhcp host`). Complements `get_dhcp_leases`: a device with a fixed binding does not appear as a pool lease
-- `register_client` — register a device by MAC, assign a name and optionally a static IP
-- `update_client` — update name or static IP of a registered device
+- `register_client` — register a device by MAC and give it a name. With `ip` it also writes a static DHCP reservation, the same `ip dhcp host` record as `set_dhcp_host`, at once and without `dry_run`
+- `update_client` — change the name or static IP of a registered device. `ip` rewrites that reservation at once, without `dry_run`
 - `block_client` — block a device by MAC address. An unregistered device is registered as "Blocked Device" first. `unblock_client` undoes it
 - `unblock_client` — unblock a device blocked by `block_client`, by MAC address
 
@@ -49,7 +49,7 @@ Full reference for all 49 tools: what each one returns, and the rules the write 
 - `get_keendns_mappings` — KeenDNS / web application access mappings (`ip http proxy`) with their upstreams
 - `get_dns_proxy` — DNS proxy status: upstream resolvers with their DoT SNI, the static A/AAAA records the router serves (parsed into domain/address/type rather than handed back as config lines), and the `ip host` config tree that `set_dns_host` / `remove_dns_host` write to, so a write can be verified without a second call. A missing `proxy-status` block is an error, not an empty list
 - `get_schedule` — router schedules (the firmware auto-update window, and any others) with their name, weekday/time actions and seconds until the next fire. An unreadable tree produces an explicit **error**, never an empty list, so a failed read is never mistaken for "no window is configured". The weekday comes from the router's own resolved name (`Sat`); when only the config tree is available the day is reported as its raw number under `dow_number`, because the numbering is undocumented and both common conventions fit the samples. The tool merges the runtime view (`show/schedule` — next fire, seconds left, the resolved day name) with the human-readable name from the config tree
-- `rci_query` — raw **read-only** query against the RCI tree: `GET /rci/show/<path>`, or `GET /rci/<path>` with `config_tree: true`. It cannot write: writing to RCI requires a POST body and this tool never sends one. Use the default tree for state (`ntp`, `components`, `ndns`, `interface/GigabitEthernet1`) and `config_tree` to inspect the exact write-shape of a settings branch (`ip/static`, `ip/http/proxy`, `ip/dhcp/host`). Schedules and the DNS proxy have their own named tools. Blacklisted subtrees: `running-config` (use `get_config`), `crypto`, `ppp`, `user`. Output is capped at 40 000 characters
+- `rci_query` — raw **read-only** query against the RCI tree: `GET /rci/show/<path>`, or `GET /rci/<path>` with `config_tree: true`. It cannot write: writing to RCI requires a POST body and this tool never sends one. Use the default tree for state and `config_tree` to inspect the exact write-shape of a settings branch. Paths that answer on KeeneticOS 5.1: `schedule`, `media`, `last-change`, `ip/hotspot`, `interface/<name>`; with `config_tree`: `ip/static`, `ip/dhcp/host`, `known/host`, `ip/host`, `opkg`. On 5.1.10 `clock`, `ntp` and `components` answer `{}` and `update` answers 404. Schedules and the DNS proxy have their own named tools. Blacklisted subtrees: `running-config` (use `get_config`), `crypto`, `ppp`, `user`. Output is capped at 40 000 characters
 
 Port forwarding, firewall rules, static DHCP bindings and KeenDNS mappings are not exposed as RCI `show` endpoints in NDMS 5.x. They are present in `running-config`, which is what `get_port_forwarding`, `get_firewall_rules`, `get_dhcp_static` and `get_keendns_mappings` parse.
 
@@ -149,9 +149,9 @@ Mesh extender clients are fully visible in `get_clients` and `get_wifi_stations`
 
 ## Backups and management
 
-- `backup_config` — trigger a router config backup right now
+- `backup_config` — start a router config backup now, to the NAS over rsync, or to `BACKUP_PATH` when rsync is not configured. It returns at once, before the copy is done; `list_backups` confirms the file arrived
 - `backup_mcp_config` — back up **this server's own** files that no release restores (`.env`, `watch_rules.json`, the Entware init script) to the NAS. Runs synchronously and reports what happened, including a round-trip md5 check. See [backup.md](backup.md#backing-up-the-servers-own-configuration)
-- `list_backups` — list backup files already present on the NAS (`rsync --list-only`), which confirms the scheduled backups arrive
+- `list_backups` — list the files already on the NAS backup path (`rsync --list-only`): router config backups, log dumps and this server's config snapshots. It confirms the scheduled backups arrive
 - `dump_log` — snapshot the last 2000 router log entries and rsync them to the NAS backup path (RAM staging, no flash writes)
 - `reboot` — reboot the router. It takes effect at once and cannot be cancelled; the server is unreachable until the router has booted
 

@@ -190,6 +190,12 @@ class MCPHandler(http.server.BaseHTTPRequestHandler):
                     data += chunk
         except TimeoutError:
             return data, False
+        finally:
+            # The loop leaves the socket at whatever was left of the deadline,
+            # possibly a fraction of a second; the response is written under
+            # the full timeout.
+            if conn is not None:
+                conn.settimeout(self.timeout)
         return data, True
 
     def _drain(self, length):

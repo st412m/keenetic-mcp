@@ -35,6 +35,21 @@ class _FastHandler(server.MCPHandler):
     timeout = 0.5
 
 
+class _SmallBufferHandler(_FastHandler):
+    """Small send buffer, so a response to a client that is slow to read has
+    to wait on the socket; records the socket timeout in force when the
+    response starts."""
+    send_timeouts = []
+
+    def setup(self):
+        super().setup()
+        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 2048)
+
+    def _send(self, *args, **kwargs):
+        self.send_timeouts.append(self.connection.gettimeout())
+        return super()._send(*args, **kwargs)
+
+
 def read_response(sock):
     """The whole response until the server closes. Returns (status, headers,
     body), or None when the server closed without answering. A reset raises
@@ -238,6 +253,33 @@ class TimeoutTests(SocketTestCase):
         sock.shutdown(socket.SHUT_WR)
         _, body = self.assertFullResponse(read_response(sock), 400)
         self.assertEqual(json.loads(body)["error"]["code"], -32700)
+
+
+class WriteTimeoutTests(SocketTestCase):
+    handler = _SmallBufferHandler
+
+    def test_timeout_restored_before_a_slow_response(self):
+        # The body completes 0.4 s into the 0.5 s timeout; its last piece is
+        # waited for with about 0.2 s left. The client then waits before
+        # reading. The response must be written under the full timeout, not
+        # under what was left over from the body read.
+        _SmallBufferHandler.send_timeouts.clear()
+        body = padded_request(200)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(sock.close)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+        sock.settimeout(15)
+        sock.connect(("127.0.0.1", self.port))
+        sock.sendall(request_head("/" + core.SECRET, len(body)) + body[:-20])
+        time.sleep(0.3)
+        sock.sendall(body[-20:-10])
+        time.sleep(0.1)
+        sock.sendall(body[-10:])
+        time.sleep(0.4)
+        _, payload = self.assertFullResponse(read_response(sock), 200)
+        self.assertEqual(len(json.loads(payload)["result"]["tools"]), 49)
+        self.assertEqual(_SmallBufferHandler.send_timeouts, [0.5])
+        self.assertEqual(self.warnings(), [])
 
 
 class ContentLengthTests(SocketTestCase):
