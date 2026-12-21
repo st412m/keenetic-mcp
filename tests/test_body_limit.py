@@ -143,7 +143,7 @@ class BodyLimitTests(SocketTestCase):
 
     def test_body_at_the_limit_is_served(self):
         _, body = self.assertFullResponse(self.post(padded_request(server.MAX_BODY)), 200)
-        self.assertEqual(len(json.loads(body)["result"]["tools"]), 49)
+        self.assertEqual(len(json.loads(body)["result"]["tools"]), 51)
         self.assertEqual(self.warnings(), [])
 
     def test_limit_plus_one_gets_413(self):
@@ -277,7 +277,7 @@ class WriteTimeoutTests(SocketTestCase):
         sock.sendall(body[-10:])
         time.sleep(0.4)
         _, payload = self.assertFullResponse(read_response(sock), 200)
-        self.assertEqual(len(json.loads(payload)["result"]["tools"]), 49)
+        self.assertEqual(len(json.loads(payload)["result"]["tools"]), 51)
         self.assertEqual(_SmallBufferHandler.send_timeouts, [0.5])
         self.assertEqual(self.warnings(), [])
 

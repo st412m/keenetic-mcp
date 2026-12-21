@@ -146,7 +146,7 @@ class BodyTests(unittest.TestCase):
         code, response = server.handle_post(rpc("tools/list", req_id=5))
         self.assertEqual(code, 200)
         self.assertEqual(response["id"], 5)
-        self.assertEqual(len(response["result"]["tools"]), 49)
+        self.assertEqual(len(response["result"]["tools"]), 51)
 
     def test_unknown_method(self):
         self.assertRpcError(server.handle_post(rpc("no/such/method", req_id=9)),

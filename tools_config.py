@@ -1,6 +1,9 @@
 import json
 import urllib.error
 import re
+import copy
+import ipaddress
+import math
 from datetime import datetime, timedelta, timezone
 
 import core
@@ -110,7 +113,8 @@ def _entries(tree):
 
 
 def _commit(payload, verify_path, dry_run, summary,
-            intent_field, intent_expected, intent_probe):
+            intent_field, intent_expected, intent_probe, extra_fields=None,
+            on_read_error=None):
     """Shared tail for every mutating tool.
 
     intent_probe(after) returns the actual value of whatever the write was
@@ -127,18 +131,29 @@ def _commit(payload, verify_path, dry_run, summary,
     just didn't find out" - so it gets the same after/changed/
     matches_intent/save treatment as a normal reply, not a bare string.
     """
-    if dry_run:
+    if dry_run is not False:
         return json.dumps({
             "dry_run": True,
             "summary": summary,
             "would_send": payload,
             "note": "nothing was changed. Re-run with dry_run=false to apply.",
+            **(extra_fields or {}),
         }, ensure_ascii=False, indent=2)
 
-    before = _rci_tree(verify_path)
+    try:
+        before = _rci_tree(verify_path)
+    except Exception as e:
+        if on_read_error is None:
+            raise
+        return on_read_error(e, False, None, [], [], None)
 
     def _finish(errors, statuses, transport_error):
-        after = _rci_tree(verify_path)
+        try:
+            after = _rci_tree(verify_path)
+        except Exception as e:
+            if on_read_error is None:
+                raise
+            return on_read_error(e, True, before, errors, statuses, transport_error)
         changed = before != after
         actual = intent_probe(after)
         matches_intent = actual == intent_expected
@@ -163,6 +178,7 @@ def _commit(payload, verify_path, dry_run, summary,
             "config_saved": bool(save_detail and save_detail["ok"]),
             "save_verified": bool(save_detail and save_detail["verified"]),
             "save_detail": save_detail,
+            **(extra_fields or {}),
         }, ensure_ascii=False, indent=2)
 
     try:
@@ -173,6 +189,315 @@ def _commit(payload, verify_path, dry_run, summary,
         # kept out of `errors` for the same reason as intent_error.
         return _finish([], [], str(e))
     return _finish(_rci_errors(result), _rci_statuses(result), None)
+
+
+def _dhcp_read(path):
+    try:
+        value = json.loads(_rci_get(path))
+        if not isinstance(value, (dict, list)) or _rci_errors(value):
+            raise ValueError("invalid or error response")
+        return value
+    except Exception as e:
+        raise ValueError("Error reading %s: %s" % (path, e)) from e
+
+
+def _dhcp_records(path, key=None):
+    value = _dhcp_read(path)
+    if key is not None:
+        if not isinstance(value, dict):
+            raise ValueError("Error reading %s: expected an object" % path)
+        if key == "host" and key not in value:
+            raise ValueError("Error reading %s: missing host table" % path)
+        value = value.get(key, [])
+    if (not isinstance(value, (dict, list))
+            or isinstance(value, list) and any(not isinstance(e, dict) for e in value)):
+        raise ValueError("Error reading %s: invalid records" % path)
+    return _entries(value) if value else []
+
+
+def _dhcp_mac(entry):
+    return str(entry.get("mac") or "").lower().replace("-", ":")
+
+
+def _dhcp_name(entry):
+    return entry.get("name") or entry.get("hostname") or ""
+
+
+def _dhcp_expires(entry):
+    value = entry.get("expires")
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return int(number) if number.is_integer() else number
+
+
+def _dhcp_leases(bindings, reservations, hosts):
+    by_mac = {_dhcp_mac(h): h for h in hosts}
+    reserved = {_dhcp_mac(h) for h in reservations if h.get("mac")}
+    leases = []
+    for entry in bindings:
+        expires = _dhcp_expires(entry)
+        if expires is not None:
+            leases.append({"name": _dhcp_name(entry), "mac": entry.get("mac"),
+                           "ip": entry.get("ip"), "expires_sec": expires,
+                           "active": bool(by_mac.get(_dhcp_mac(entry), {}).get("active", False)),
+                           "reserved": _dhcp_mac(entry) in reserved})
+    return sorted(leases, key=lambda lease: lease["expires_sec"])
+
+
+def tool_get_dhcp_leases(args):
+    try:
+        bindings = _dhcp_records("show/ip/dhcp/bindings", "lease")
+        reservations = _dhcp_records("ip/dhcp/host")
+        hosts = _dhcp_records("show/ip/hotspot", "host")
+        return json.dumps(_dhcp_leases(bindings, reservations, hosts), ensure_ascii=False, indent=2)
+    except Exception as e:
+        return str(e)
+
+
+def _dhcp_occupancy(begin, end, own, reservations, bindings, hosts):
+    """Count distinct occupied addresses and free intervals without expanding the range."""
+    first, last = int(ipaddress.IPv4Address(begin)), int(ipaddress.IPv4Address(end))
+
+    def in_range(entry):
+        address = entry.get("ip")
+        return address and first <= int(ipaddress.IPv4Address(address)) <= last
+
+    by_mac = {_dhcp_mac(h): h for h in hosts}
+    bindings_by_mac = {_dhcp_mac(e): e for e in bindings}
+    reserved = {int(ipaddress.IPv4Address(e["ip"])) for e in reservations if in_range(e)}
+    leases = [e for e in bindings if _dhcp_expires(e) is not None and in_range(e)]
+    leased = {int(ipaddress.IPv4Address(e["ip"])) for e in leases}
+    occupied = reserved | leased
+    if own is not None and first <= int(ipaddress.IPv4Address(own)) <= last:
+        occupied.add(int(ipaddress.IPv4Address(own)))
+    free_ranges = []
+    interval_count = 0
+    cursor = first
+    for address in sorted(occupied) + [last + 1]:
+        if cursor < address:
+            interval_count += 1
+            if len(free_ranges) < 20:
+                start, stop = str(ipaddress.IPv4Address(cursor)), str(ipaddress.IPv4Address(address - 1))
+                free_ranges.append(start if cursor == address - 1 else start + "-" + stop)
+        cursor = address + 1
+
+    def identity(entry, fallback=None):
+        host = by_mac.get(_dhcp_mac(entry), fallback or {})
+        return {"ip": entry.get("ip"), "mac": entry.get("mac"),
+                "name": _dhcp_name(host) or _dhcp_name(entry)}
+
+    dynamic = []
+    for entry in leases:
+        if int(ipaddress.IPv4Address(entry["ip"])) not in reserved:
+            dynamic.append({**identity(entry), "expires_sec": _dhcp_expires(entry),
+                            "active": bool(by_mac.get(_dhcp_mac(entry), {}).get("active", False))})
+    result = {
+        "occupied": len(occupied), "free": last - first + 1 - len(occupied),
+        "reserved_in_range": len(reserved), "leased_without_reservation": len(leased - reserved),
+        "free_ranges": free_ranges, "dynamic_leases": dynamic,
+        "idle_reservations": [identity(e, bindings_by_mac.get(_dhcp_mac(e)))
+                              for e in reservations if in_range(e)
+                              and not by_mac.get(_dhcp_mac(e), {}).get("active", False)],
+        "unmanaged_in_range": [identity(e) for e in hosts if e.get("active") and in_range(e)
+                               and int(ipaddress.IPv4Address(e["ip"])) not in reserved | leased],
+    }
+    if interval_count > 20:
+        result["free_ranges_truncated"] = True
+    return result
+
+
+def _dhcp_snapshot():
+    pools = _dhcp_read("ip/dhcp/pool")
+    if not isinstance(pools, dict) or any(not isinstance(e, dict) for e in pools.values()):
+        raise ValueError("Error reading ip/dhcp/pool: expected named pools")
+    live = _dhcp_read("show/ip/dhcp/pool")
+    if not isinstance(live, dict) or any(not isinstance(live.get(name), dict) for name in pools):
+        raise ValueError("Error reading show/ip/dhcp/pool: missing pool state")
+    bindings = _dhcp_records("show/ip/dhcp/bindings", "lease")
+    reservations = _dhcp_records("ip/dhcp/host")
+    hosts = _dhcp_records("show/ip/hotspot", "host")
+    return pools, live, bindings, reservations, hosts
+
+
+def _dhcp_lease_seconds(entry, live=None):
+    for source in (entry, live or {}):
+        value = source.get("lease")
+        if isinstance(value, dict):
+            value = value.get("lease")
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            raise ValueError("invalid DHCP lease time")
+        return int(value)
+    return None
+
+
+def _dhcp_network(entry):
+    network = entry.get("network")
+    if network == "0.0.0.0/0":
+        return None
+    return ipaddress.IPv4Interface(network)
+
+
+def tool_get_dhcp_pool(args):
+    try:
+        pools, live, bindings, reservations, hosts = _dhcp_snapshot()
+        selected = args.get("pool")
+        if selected is not None and selected not in pools:
+            return "Unknown DHCP pool '%s'. Existing: %s" % (selected, ", ".join(pools))
+        output = []
+        for name, entry in pools.items():
+            if selected is not None and name != selected:
+                continue
+            state = live[name]
+            network = _dhcp_network(state)
+            limits = entry.get("range")
+            result = {"name": name, "interface": entry.get("bind", {}).get("interface"),
+                      "network": state.get("network") if network is not None else None,
+                      "state": state.get("state"), "enabled": bool(entry.get("enable", False)),
+                      "begin": limits.get("begin") if limits else None,
+                      "end": limits.get("end") if limits else None,
+                      "size": limits.get("size") if limits else None,
+                      "lease_sec": _dhcp_lease_seconds(entry, state)}
+            if limits:
+                result.update(_dhcp_occupancy(limits["begin"], limits["end"],
+                                             str(network.ip) if network else None,
+                                             reservations, bindings, hosts))
+                result["router_used"] = state.get("used")
+            else:
+                result["note"] = "no range configured"
+            output.append(result)
+        return json.dumps(output, ensure_ascii=False, indent=2)
+    except Exception as e:
+        return "Error reading DHCP pool data: %s" % e
+
+
+def _dhcp_pool_intent(entry):
+    entry = copy.deepcopy(entry)
+    if isinstance(entry, dict) and isinstance(entry.get("range"), dict):
+        entry["range"].pop("size", None)
+    return entry
+
+
+def tool_set_dhcp_pool(args):
+    requested = {key for key in ("begin", "end", "lease_sec") if key in args}
+    if not requested:
+        return "Refused: provide begin, end or lease_sec"
+    try:
+        if "lease_sec" in requested and (type(args["lease_sec"]) is not int
+                                        or not 60 <= args["lease_sec"] <= 259200):
+            raise GuardError("lease_sec must be an integer from 60 to 259200")
+        pools, live, bindings, reservations, hosts = _dhcp_snapshot()
+        name = args.get("pool")
+        if "pool" not in args:
+            candidates = [key for key, entry in pools.items() if entry.get("range")]
+            if len(candidates) != 1:
+                raise GuardError("name a pool; existing pools: %s" % ", ".join(pools))
+            name = candidates[0]
+        if not isinstance(name, str) or name not in pools:
+            raise GuardError("unknown pool '%s'; existing pools: %s" % (name, ", ".join(pools)))
+        entry = pools[name]
+        old_range = entry.get("range")
+        range_requested = bool(requested & {"begin", "end"})
+        limits = copy.deepcopy(old_range)
+        network = _dhcp_network(live[name])
+        command = {"name": name}
+        expected = _dhcp_pool_intent(entry)
+        if range_requested:
+            if not old_range and not {"begin", "end"} <= requested:
+                raise GuardError("a pool without a range requires both begin and end")
+            addresses = {}
+            for key in ("begin", "end"):
+                value = args[key] if key in requested else old_range[key]
+                if not isinstance(value, str):
+                    raise GuardError("%s must be an IPv4 address" % key)
+                try:
+                    addresses[key] = ipaddress.IPv4Address(value)
+                except ipaddress.AddressValueError:
+                    raise GuardError("%s must be an IPv4 address" % key)
+            first, last = addresses["begin"], addresses["end"]
+            if first > last:
+                raise GuardError("begin must not be greater than end")
+            if network is None:
+                raise GuardError("the pool has no usable network; a range change is unsafe")
+            if any(address not in network.network or address in
+                   (network.network.network_address, network.network.broadcast_address)
+                   for address in (first, last)):
+                raise GuardError("range must be inside the pool network, excluding network and broadcast")
+            if first <= network.ip <= last:
+                raise GuardError("range contains the router's own address")
+            for other_name, other in pools.items():
+                other_range = other.get("range")
+                if other_name != name and other_range:
+                    if (first <= ipaddress.IPv4Address(other_range["end"])
+                            and last >= ipaddress.IPv4Address(other_range["begin"])):
+                        raise GuardError("range overlaps pool '%s'" % other_name)
+            limits = {key: str(value) for key, value in addresses.items()}
+            command["range"] = limits
+            expected["range"] = dict(expected.get("range", {}), **limits)
+        if "lease_sec" in requested:
+            command["lease"] = {"lease": args["lease_sec"]}
+            if isinstance(expected.get("lease"), dict):
+                expected["lease"]["lease"] = args["lease_sec"]
+            else:
+                expected["lease"] = args["lease_sec"]
+        if expected == _dhcp_pool_intent(entry):
+            return "DHCP pool '%s': requested settings are already in place; nothing was changed" % name
+        own = str(network.ip) if network else None
+        before = (_dhcp_occupancy(old_range["begin"], old_range["end"], own,
+                                  reservations, bindings, hosts) if old_range else None)
+        after = (_dhcp_occupancy(limits["begin"], limits["end"], own,
+                                 reservations, bindings, hosts) if limits else None)
+        warnings = []
+        if range_requested and before:
+            first, last = ipaddress.IPv4Address(limits["begin"]), ipaddress.IPv4Address(limits["end"])
+            outside = sorted({lease["ip"] for lease in before["dynamic_leases"]
+                              if not first <= ipaddress.IPv4Address(lease["ip"]) <= last},
+                             key=ipaddress.IPv4Address)
+            if outside:
+                warnings.append("%d leases without a reservation outside the new range: %s; "
+                                "these devices get another address at renewal" % (len(outside), ", ".join(outside)))
+        if after and after["free"] < 5:
+            warnings.append("The new range has %d free addresses" % after["free"])
+        if after and after["unmanaged_in_range"]:
+            warnings.append("Active hosts with hand-set addresses in the new range: %s" %
+                            ", ".join(host["ip"] for host in after["unmanaged_in_range"]))
+        extra = {"warnings": warnings, "free_before": before["free"] if before else None,
+                 "free_after": after["free"] if after else None}
+    except GuardError as e:
+        return "Refused: %s" % e
+    except Exception as e:
+        return "Error reading DHCP pool data: %s; nothing was sent" % e
+
+    def probe(tree):
+        return _dhcp_pool_intent(tree.get(name)) if isinstance(tree, dict) else None
+
+    payload = {"ip": {"dhcp": {"pool": command}}}
+    summary = "set DHCP pool '%s'" % name
+
+    def read_failed(error, sent, before, errors, statuses, transport_error):
+        if not sent:
+            return "Error reading ip/dhcp/pool: %s; nothing was sent" % error
+        return json.dumps({
+            "dry_run": False, "summary": summary, "sent": payload,
+            "statuses": statuses, "errors": errors, "intent_error": None,
+            "transport_error": transport_error, "verification_error": str(error),
+            "before": before, "after": None, "changed": None, "matches_intent": None,
+            "save_attempted": False, "config_saved": None, "save_verified": None,
+            "save_detail": None,
+            "note": "The DHCP pool change was sent (POST attempted), but its result "
+                    "and save state are unknown. Check get_dhcp_pool and diff_saved_config.",
+            **extra,
+        }, ensure_ascii=False, indent=2)
+
+    return _commit(payload, "ip/dhcp/pool", args.get("dry_run", True), summary,
+                   "pool", expected, probe, extra, on_read_error=read_failed)
 
 
 def _dns_hosts():

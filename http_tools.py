@@ -25,6 +25,7 @@ MUTATING_TOOLS = {
     "set_keendns_mapping",
     "remove_keendns_mapping",
     "set_dhcp_host",
+    "set_dhcp_pool",
     "remove_dhcp_host",
     "set_dns_host",
     "remove_dns_host",

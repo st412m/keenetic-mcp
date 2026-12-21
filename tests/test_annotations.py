@@ -24,6 +24,7 @@ EXPECTED = {
     "get_clients": ("List clients",) + R,
     "get_unregistered_clients": ("List unregistered clients",) + R,
     "get_dhcp_leases": ("List DHCP leases",) + R,
+    "get_dhcp_pool": ("Get DHCP pool usage",) + R,
     "get_interfaces": ("Get interfaces",) + R,
     "get_log": ("Read router log",) + R,
     "get_log_by_device": ("Read log by device",) + R,
@@ -58,6 +59,7 @@ EXPECTED = {
     "set_keendns_mapping": ("Set KeenDNS mapping", False, True, True, False),
     "remove_keendns_mapping": ("Remove KeenDNS mapping", False, True, True, False),
     "set_dhcp_host": ("Set static DHCP reservation", False, True, True, False),
+    "set_dhcp_pool": ("Set DHCP pool range", False, True, True, False),
     "remove_dhcp_host": ("Remove static DHCP reservation", False, True, True, False),
     "set_dns_host": ("Add static DNS record", False, False, True, False),
     "remove_dns_host": ("Remove static DNS record", False, True, True, False),
@@ -78,8 +80,8 @@ HINTS = ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
 class AnnotationTests(unittest.TestCase):
 
     def test_tool_count(self):
-        self.assertEqual(len(registry.TOOLS), 49)
-        self.assertEqual(len(EXPECTED), 49)
+        self.assertEqual(len(registry.TOOLS), 51)
+        self.assertEqual(len(EXPECTED), 51)
 
     def test_every_tool_is_well_formed(self):
         for name, spec in registry.TOOLS.items():
@@ -112,7 +114,7 @@ class AnnotationTests(unittest.TestCase):
         code, response = server.handle_post(body)
         self.assertEqual(code, 200)
         tools = response["result"]["tools"]
-        self.assertEqual(len(tools), 49)
+        self.assertEqual(len(tools), 51)
         for tool in tools:
             with self.subTest(tool=tool.get("name")):
                 self.assertEqual(set(tool),

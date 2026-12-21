@@ -21,8 +21,8 @@ Full reference for all 49 tools: what each one returns, and the rules the write 
 
 - `get_clients` — every host in the router's host table, wired and Wi-Fi, active or not: name, MAC, IP, mesh node (controller/extender), access point, link, uptime, traffic, signal, registration and access
 - `get_unregistered_clients` — active devices not yet registered in the router (unknown devices), with first and last seen
-- `get_dhcp_leases` — devices holding a lease from the DHCP pool, with expiry time. Fixed reservations are not leases and are in `get_dhcp_static`
-- `get_dhcp_static` — static DHCP reservations (`ip dhcp host`). Complements `get_dhcp_leases`: a device with a fixed binding does not appear as a pool lease
+- `get_dhcp_leases` — all devices holding an unexpired DHCP lease, including inactive and reserved devices; includes expiry time, activity and `reserved` status
+- `get_dhcp_static` — static DHCP reservations (`ip dhcp host`), including devices without a current lease. Reserved devices can also appear in `get_dhcp_leases`
 - `register_client` — register a device by MAC and give it a name. With `ip` it also writes a static DHCP reservation, the same `ip dhcp host` record as `set_dhcp_host`, at once and without `dry_run`
 - `update_client` — change the name or static IP of a registered device. `ip` rewrites that reservation at once, without `dry_run`
 - `block_client` — block a device by MAC address. An unregistered device is registered as "Blocked Device" first. `unblock_client` undoes it
@@ -31,7 +31,7 @@ Full reference for all 49 tools: what each one returns, and the rules the write 
 ### How client management works
 
 - `get_unregistered_clients` shows devices that connected to the network but were never named or registered
-- `get_dhcp_leases` shows devices that received an IP from the DHCP pool with time until the lease expires; `get_dhcp_static` shows fixed bindings, which never appear as leases
+- `get_dhcp_leases` shows all unexpired DHCP leases with time until expiry; `get_dhcp_static` shows fixed reservations, whether or not those devices currently hold a lease
 - `register_client` assigns a name and optional static IP to a device
 - `block_client` denies network access to a device. A device that is not yet registered is registered automatically as "Blocked Device" before blocking
 - `unblock_client` restores access with a permit rule

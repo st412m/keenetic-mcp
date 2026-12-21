@@ -2,10 +2,29 @@ from tools_config import tool_diff_saved_config, tool_get_config, tool_get_confi
 from tools_network import tool_get_channel_analysis, tool_get_clients, tool_get_dhcp_leases, tool_get_extender_log, tool_get_interfaces, tool_get_internet_status, tool_get_log, tool_get_log_by_device, tool_get_mesh_nodes, tool_get_site_survey, tool_get_traffic, tool_get_unregistered_clients, tool_get_vpn_status, tool_get_web_access, tool_get_wifi, tool_get_wifi_stations, tool_get_dns_proxy
 from tools_system import tool_backup_config, tool_backup_mcp_config, tool_block_client, tool_dump_log, tool_get_media, tool_get_opkg_status, tool_get_system_info, tool_list_backups, tool_reboot, tool_register_client, tool_run_ping, tool_unblock_client, tool_update_client, tool_get_schedule
 from toolmeta import meta
+from tools_config import tool_get_dhcp_pool, tool_set_dhcp_pool
 import core
 
 
 WRITE_TOOLS = {
+    "set_dhcp_pool": {
+        **meta("Set DHCP pool range", read_only=False, destructive=True, idempotent=True, open_world=False),
+        "description": (
+            "Change an existing DHCP pool range and/or lease time. dry_run defaults to true: "
+            "shows the payload, free addresses before/after and warnings without writing. "
+            "Refuses invalid, overlapping or unsafe ranges. Use get_dhcp_pool first. "
+            "Real writes are saved and the whole pool configuration is checked against intent."
+        ),
+        "inputSchema": {"type": "object", "properties": {
+            "pool": {"type": "string", "description": "Pool name; default: the only pool with a range"},
+            "begin": {"type": "string", "description": "First IPv4 address (inclusive)"},
+            "end": {"type": "string", "description": "Last IPv4 address (inclusive)"},
+            "lease_sec": {"type": "integer", "minimum": 60, "maximum": 259200,
+                          "description": "Lease duration in seconds"},
+            "dry_run": {"type": "boolean", "default": True, "description": "Default true"},
+        }},
+        "fn": tool_set_dhcp_pool,
+    },
     "set_port_forwarding": {
         **meta("Set port forwarding rule", read_only=False, destructive=True, idempotent=False, open_world=False),
         "description": (
@@ -154,9 +173,22 @@ TOOLS = {
     },
     "get_dhcp_leases": {
         **meta("List DHCP leases", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "Devices holding a lease from the DHCP pool, with expiry time. Fixed reservations are not leases: see get_dhcp_static.",
+        "description": "All devices holding an unexpired DHCP lease, including inactive devices and reserved devices. Includes expiry, hotspot activity and reserved status. Static reservations: get_dhcp_static; capacity: get_dhcp_pool.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_dhcp_leases,
+    },
+    "get_dhcp_pool": {
+        **meta("Get DHCP pool usage", read_only=True, destructive=False, idempotent=True, open_world=False),
+        "description": (
+            "Check DHCP capacity when a device gets no address or before adding reservations. "
+            "Counts reserved and leased addresses and the router address once; router_used "
+            "alone is not occupancy. Includes free ranges, idle reservations and manually "
+            "addressed active hosts. get_dhcp_leases and get_dhcp_static are the raw lists."
+        ),
+        "inputSchema": {"type": "object", "properties": {
+            "pool": {"type": "string", "description": "Optional pool name; default: all pools"},
+        }},
+        "fn": tool_get_dhcp_pool,
     },
     "get_interfaces": {
         **meta("Get interfaces", read_only=True, destructive=False, idempotent=True, open_world=False),
@@ -412,7 +444,7 @@ TOOLS = {
     },
     "get_dhcp_static": {
         **meta("List static DHCP reservations", read_only=True, destructive=False, idempotent=True, open_world=False),
-        "description": "List static DHCP reservations ('ip dhcp host'). Unlike get_dhcp_leases, which only shows dynamic pool leases, this shows fixed bindings.",
+        "description": "List static DHCP reservations ('ip dhcp host'), including devices without a current lease. Reserved devices can also hold leases: get_dhcp_leases lists those; get_dhcp_pool shows capacity.",
         "inputSchema": {"type": "object", "properties": {}},
         "fn": tool_get_dhcp_static,
     },

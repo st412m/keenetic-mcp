@@ -3,6 +3,7 @@ import re
 
 import core
 from core import _rci_get, _rci_node, rci
+from tools_config import tool_get_dhcp_leases
 from helpers import _format_log_line, _get_ap, _get_extender_hosts, _get_hotspot_hosts, _get_node, _line_ts, _log_time_window, _parse_bound, _parse_log_dict, pre_ntp_notice
 
 
@@ -50,23 +51,6 @@ def tool_get_unregistered_clients(args):
             "last_seen": h.get("last-seen"),
         })
     return json.dumps(output, ensure_ascii=False, indent=2)
-
-
-def tool_get_dhcp_leases(args):
-    hosts = _get_hotspot_hosts()
-    leases = []
-    for h in hosts:
-        expires = h.get("dhcp", {}).get("expires", 0)
-        if expires and expires > 0:
-            leases.append({
-                "name": h.get("name", h.get("hostname", "")),
-                "mac": h.get("mac"),
-                "ip": h.get("ip"),
-                "expires_sec": expires,
-                "active": h.get("active", False),
-            })
-    leases.sort(key=lambda x: x["expires_sec"])
-    return json.dumps(leases, ensure_ascii=False, indent=2)
 
 
 def tool_get_interfaces(args):
