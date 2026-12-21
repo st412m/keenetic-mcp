@@ -6,30 +6,19 @@ Besides the MCP protocol (POST `/<MCP_SECRET>`), the server answers a few plain 
 
 The legacy MCP path supports protocol versions `2025-06-18`, `2025-03-26` and `2024-11-05`. `initialize` answers with the client's version when it is one of these, and with `2025-06-18` otherwise. On every other legacy request an `MCP-Protocol-Version` header outside that list gets **400**; a request without the header is accepted. A notification (a message with no `id`) gets **202** with an empty body. Batches are not supported: a JSON array, like any body that is not a single JSON object, gets 400 with JSON-RPC error `-32600`, and a body that is not JSON at all gets 400 with `-32700`.
 
+A parsed request object uses the modern path when `params._meta` is an object containing `io.modelcontextprotocol/protocolVersion`, when its method is `server/discover`, or when its `MCP-Protocol-Version` header is `2026-07-28` and its method is not `initialize`. An unknown header version without modern metadata remains legacy and gets HTTP 400 / `-32600`. `initialize` with a modern header but no modern metadata still uses the legacy path.
+
+Modern checks run in this order: no `id` means HTTP 202 with no body; an `id` other than a string or integer (including `null`, booleans and floats) gets HTTP 400 / `-32600` with `id: null`; a non-string method gets HTTP 400 / `-32600`; missing or invalid `params`, `_meta` or its version string gets HTTP 400 / `-32602`; required-header validation gets HTTP 400 / `-32020` on failure; an unsupported modern version gets HTTP 400 / `-32022`; missing or non-object client capabilities gets HTTP 400 / `-32602`; an unknown method gets HTTP 404 / `-32601`. Header names are case-insensitive, values are case-sensitive, and surrounding header whitespace is removed. Values echoed in protocol error messages are limited to 60 characters.
+
+Discovery's `supportedVersions` and version errors' `data.supported` contain only `["2026-07-28"]`; older revisions are available through legacy `initialize`. A modern request naming an older revision is refused. The `jsonrpc` member itself is not validated in either path.
+
 ## Modern MCP requests
 
-MCP `2026-07-28` also works without an initialization handshake. Each request
-includes `params._meta` with `io.modelcontextprotocol/protocolVersion` and an
-object-valued `io.modelcontextprotocol/clientCapabilities`, plus matching
-`MCP-Protocol-Version` and `Mcp-Method` headers. `tools/call` also requires a
-matching `Mcp-Name`; Base64 sentinel values are decoded before comparison.
-Missing, repeated or mismatched required headers get HTTP 400 / `-32020`.
-Unsupported modern versions get HTTP 400 / `-32022`. Modern results include
-`resultType: "complete"` and server identity in `_meta`.
+MCP `2026-07-28` also works without an initialization handshake. Each request includes `params._meta` with `io.modelcontextprotocol/protocolVersion` and an object-valued `io.modelcontextprotocol/clientCapabilities`, plus matching `MCP-Protocol-Version` and `Mcp-Method` headers. `tools/call` also requires a matching `Mcp-Name`; Base64 sentinel values are decoded before comparison. Missing, repeated or mismatched required headers get HTTP 400 / `-32020`. Unsupported modern versions get HTTP 400 / `-32022`. Modern results include `resultType: "complete"` and server identity in `_meta`.
 
-`server/discover`, `tools/list` and `tools/call` are supported. Unknown methods,
-including modern `initialize`, `ping` and `subscriptions/listen`, get HTTP 404 /
-`-32601`. Invalid tool names or arguments get HTTP 200 / `-32602`; tool exceptions
-produce a result with `isError: true`. Discovery and tool lists use `ttlMs: 0`
-and `cacheScope: "private"`.
+`server/discover`, `tools/list` and `tools/call` are supported. Unknown methods, including modern `initialize`, `ping` and `subscriptions/listen`, get HTTP 404 / `-32601`. Invalid tool names or arguments get HTTP 200 / `-32602`; tool exceptions produce a result with `isError: true`. Discovery and tool lists use `ttlMs: 0` and `cacheScope: "private"`.
 
-Limitations: `Origin` is not validated, despite the MCP transport's MUST
-requirement; access uses the secret in the URL path. This is a deliberate
-conformance gap, and the URL secret does not implement Origin validation.
-There is no SSE, `subscriptions/listen`, `x-mcp-header` parameter mirroring or
-`structuredContent`. `GET /<MCP_SECRET>` keeps its plain JSON response and
-advertises `2025-06-18`. Protocol version `2025-11-25` is not added. The existing
-initialization-based protocol paths retain their previous behavior.
+Limitations: `Origin` is not validated, despite the MCP transport's MUST requirement; access uses the secret in the URL path. This is a deliberate conformance gap, and the URL secret does not implement Origin validation. There is no SSE, `subscriptions/listen`, `x-mcp-header` parameter mirroring or `structuredContent`. `GET /<MCP_SECRET>` keeps its plain JSON response and advertises `2025-06-18`. Protocol version `2025-11-25` is not added. The existing initialization-based protocol paths retain their previous behavior.
 
 ## Calling tools over HTTP
 
@@ -52,7 +41,7 @@ Most tools return a JSON document. It is parsed into `result` rather than nested
 
 The URL secret is a weak credential: it lands in `configuration.yaml`, in automation traces, in shell history and in any proxy log along the way. Tools that change state answer **403** on this route no matter what.
 
-The mutating set is the eight write tools (`set_port_forwarding`, `remove_port_forwarding`, `set_keendns_mapping`, `remove_keendns_mapping`, `set_dhcp_host`, `remove_dhcp_host`, `set_dns_host`, `remove_dns_host`) plus `reboot`, `register_client`, `update_client`, `block_client`, `unblock_client`, `backup_config`, `backup_mcp_config`, `dump_log` and `test_watch_rule`. Everything else is served.
+The mutating set is the nine write tools (`set_port_forwarding`, `remove_port_forwarding`, `set_keendns_mapping`, `remove_keendns_mapping`, `set_dhcp_host`, `remove_dhcp_host`, `set_dhcp_pool`, `set_dns_host`, `remove_dns_host`) plus `reboot`, `register_client`, `update_client`, `block_client`, `unblock_client`, `backup_config`, `backup_mcp_config`, `dump_log` and `test_watch_rule`. Everything else is served.
 
 To lift the gate for a specific tool, name it explicitly:
 

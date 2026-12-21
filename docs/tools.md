@@ -1,6 +1,6 @@
 # Tools
 
-Full reference for all 49 tools: what each one returns, and the rules the write tools enforce.
+Full reference for all 51 tools: what each one returns, and the rules the write tools enforce.
 
 ## System monitoring
 
@@ -23,6 +23,7 @@ Full reference for all 49 tools: what each one returns, and the rules the write 
 - `get_unregistered_clients` — active devices not yet registered in the router (unknown devices), with first and last seen
 - `get_dhcp_leases` — all devices holding an unexpired DHCP lease, including inactive and reserved devices; includes expiry time, activity and `reserved` status
 - `get_dhcp_static` — static DHCP reservations (`ip dhcp host`), including devices without a current lease. Reserved devices can also appear in `get_dhcp_leases`
+- `get_dhcp_pool` — DHCP capacity when a device gets no address or before adding reservations: occupied and free addresses, free ranges, idle reservations and active hosts with manually assigned addresses. Optional `pool` selects one pool; without it, all pools are returned. See [DHCP pool capacity](#dhcp-pool-capacity)
 - `register_client` — register a device by MAC and give it a name. With `ip` it also writes a static DHCP reservation, the same `ip dhcp host` record as `set_dhcp_host`, at once and without `dry_run`
 - `update_client` — change the name or static IP of a registered device. `ip` rewrites that reservation at once, without `dry_run`
 - `block_client` — block a device by MAC address. An unregistered device is registered as "Blocked Device" first. `unblock_client` undoes it
@@ -38,6 +39,30 @@ Full reference for all 49 tools: what each one returns, and the rules the write 
 - Blocking does not disconnect the device from WiFi and does not stop it from getting a DHCP lease. It cuts off internet and LAN access at the firewall level
 - Registration lives in the `known host` tree (`Core::KnownHosts`), not in `ip hotspot host`, and every mutation is followed by `system configuration save`, without which the change does not survive a reboot
 - These four tools answer with the [write tool response contract](#write-tool-response-contract), not with a plain string
+
+### DHCP pool capacity
+
+`router_used` is not occupancy: it counts current numeric-expiry leases and leaves out reservations whose devices are offline. `get_dhcp_pool` counts distinct addresses reserved, leased or used by the router itself. An address both reserved and leased counts once. A device leased at a different address from its reservation can occupy both addresses. `get_dhcp_leases` and `get_dhcp_static` remain the raw lists.
+
+The answer is a JSON list, including when `pool` selects one pool. An unknown name returns a sentence listing existing pools. Each call reads the pool config, live pools, DHCP bindings, reservations and hotspot hosts once each, regardless of pool count. If a read fails, the answer names the failed source and does not return partial capacity numbers.
+
+| Field | Meaning |
+|---|---|
+| `name`, `interface` | Pool name and configured binding interface, or `null` without a binding |
+| `network`, `state`, `enabled` | Live network and state, plus the configured enabled flag; `0.0.0.0/0` becomes `null` |
+| `begin`, `end`, `size` | Configured inclusive range and its address count |
+| `lease_sec` | Integer lease time from the config, falling back to the live integer or nested lease value; `null` if neither supplies one |
+| `occupied`, `free` | Distinct reserved, leased and router addresses in the range; `free` is `size` minus `occupied` |
+| `reserved_in_range` | Distinct reserved addresses in the range, including idle devices |
+| `leased_without_reservation` | Distinct leased addresses in the range that are not reserved; classification is by address |
+| `free_ranges` | Consecutive free addresses as `192.0.2.10-192.0.2.12`, or a single address; at most 20 entries |
+| `free_ranges_truncated` | Present and `true` when more than 20 free intervals exist |
+| `dynamic_leases` | Leases on unreserved addresses in the range: `ip`, `mac`, `name`, `expires_sec`, `active` |
+| `idle_reservations` | Reservations whose device is not active: `ip`, `mac`, `name`; names come from hotspot, then bindings when hotspot has no device, then empty |
+| `unmanaged_in_range` | Active hosts whose address is neither reserved nor leased: `ip`, `mac`, `name`. These manually assigned addresses are reported but do not reduce `free` |
+| `router_used` | The router's own lease counter, passed through for comparison |
+
+A pool without a configured range returns only its identity, network/state/enabled fields, `begin`, `end` and `size` as `null`, `lease_sec`, and `note: "no range configured"`. Capacity counts and address lists are omitted.
 
 ## Configuration and network rules (read-only)
 
@@ -55,13 +80,16 @@ Port forwarding, firewall rules, static DHCP bindings and KeenDNS mappings are n
 
 ## Configuration changes (write)
 
-Every tool below takes `dry_run`, and **it defaults to `true`**: the tool returns the exact payload it would send and changes nothing. A real write is followed by `system configuration save`, without which a raw RCI write does not survive a reboot, and by a re-read of the affected branch, so the answer contains a before/after diff.
+Every tool below takes `dry_run`, and **it defaults to `true`**: the tool returns the exact payload it would send and changes nothing. Only an explicit JSON `false` permits a write; all other values, including `null`, `0`, `""` and `"false"`, remain dry runs. A real write is verified by re-reading the affected branch and, when appropriate, followed by `system configuration save`, without which a raw RCI write does not survive a reboot.
 
 - `set_port_forwarding` — create or update an `ip static` rule. The target is addressed by **MAC**, not IP: pass `to_host` as a MAC, or as the IP of a registered host, which is resolved. An IP the router does not know is refused. Supports `to_port`, `end_port` (ranges), `comment` and `enable`, the last being the per-rule `disable` flag. Protected ports — this server's own and those in `MCP_PROTECTED_PORTS` — are refused
 - `remove_port_forwarding` — delete a rule by `index` (from `get_port_forwarding`) or by `port`. Ambiguous matches are refused rather than guessed
 - `set_keendns_mapping` / `remove_keendns_mapping` — manage `ip http proxy` entries: name → upstream host:port, published on the ndns domain with ssl redirect. Protected names — this server's own (`MCP_PROXY_NAME`) and those in `MCP_PROTECTED_PROXY_NAMES` — are refused
 - `set_dhcp_host` / `remove_dhcp_host` — manage `ip dhcp host` reservations. An IP already reserved for a different MAC is refused. The device *name* lives in the known-host tree — use `register_client` / `update_client` for that
+- `set_dhcp_pool` — change an existing pool's `begin`, `end` and/or `lease_sec`. Optional `pool` defaults to the only pool with a configured range; otherwise name it explicitly. A missing range endpoint is filled from the current range; a pool without a range requires both endpoints. Refuses unknown pools, invalid IPv4 addresses, reversed ranges, endpoints outside the pool network or equal to its network/broadcast address, a range containing the router's own address, and overlap with another pool. `lease_sec` must be an integer from 60 to 259200; booleans are refused. A pool with network `0.0.0.0/0` permits a lease change but refuses a range change. A call requesting none of these settings is refused; values already in place produce a no-op without a write or save
 - `set_dns_host` / `remove_dns_host` — manage static DNS records (`ip host <domain> <address>`) served by the router's own DNS proxy. This is the LAN half of a split-horizon setup: public DNS sends a name to the WAN address, this record sends clients inside the network straight to the reverse proxy. `ip host` accepts several addresses for one name and round-robins them, so a name that already resolves elsewhere is refused rather than extended. Remove the old record first. Removal needs both name and address (the router's own `no ip host domain address` form), and the address is read from the config tree unless a name holds several. The documented ceiling of 64 records is checked before writing
+
+`set_dhcp_pool` includes `free_before`, `free_after` and a `warnings` list in both dry runs and real write answers. Warnings name unreserved leases left outside the new range (those devices change address at renewal), fewer than five free addresses including zero, and active hosts with manually assigned addresses inside the new range. Free counts are `null` when no range exists. Verification compares the whole pool configuration with the requested result, ignoring derived `range.size`; losing `bind` or `enable` fails intent verification. The tool sends only requested range/lease settings, never `bind` or `enable`.
 
 Port forwarding targets are addressed by MAC, not by IP (`ip static tcp GigabitEthernet1 8123 aa:bb:cc:dd:ee:ff`).
 
@@ -81,21 +109,23 @@ A protected object is refused outright, and the message names the port or the ob
 
 ## Write tool response contract
 
-Twelve tools write to the router: the four pairs above (`set_port_forwarding` / `remove_port_forwarding`, `set_keendns_mapping` / `remove_keendns_mapping`, `set_dhcp_host` / `remove_dhcp_host`, `set_dns_host` / `remove_dns_host`) plus `register_client`, `update_client`, `block_client` and `unblock_client`. All twelve answer with the same fields:
+Thirteen tools write to the router: the four pairs above (`set_port_forwarding` / `remove_port_forwarding`, `set_keendns_mapping` / `remove_keendns_mapping`, `set_dhcp_host` / `remove_dhcp_host`, `set_dns_host` / `remove_dns_host`), `set_dhcp_pool`, plus `register_client`, `update_client`, `block_client` and `unblock_client`. Real write answers share these fields:
 
 | Field | Meaning |
 |---|---|
 | `errors` | Only what the router itself returned (`status` / `code` / `ident` / `message`). Never a synthetic entry |
 | `intent_error` | `null`, or `{field, requested, actual, message}` when the router accepted the write with no error but the tree still shows the old value: a silent no-op that `errors` alone cannot see |
 | `transport_error` | `null`, or the exception text when the connection dropped or timed out while reading the response. The write may still have reached the router; this field is separate from `errors` for that reason |
-| `matches_intent` | Bool. Whether the value now on the router equals what was **requested**, not whether it differs from what was there **before**. This is what the tool's success is judged on |
+| `matches_intent` | Bool, or `null` when pool verification could not be read. Whether the value now on the router equals what was **requested**, not whether it differs from what was there **before**. This is what the tool's success is judged on |
 | `changed` | Informational only, not a success signal. A record that changed but still does not match what was requested is `changed: true` and a failed write at the same time |
 | `save_attempted` | Bool. Whether a save was even tried. It is not tried when nothing actually landed |
-| `config_saved` | Bool. `true` only once the save request itself came back with no RCI error |
-| `save_verified` | Bool. Whether the checksum on disk was actually seen to change |
+| `config_saved` | Bool, or `null` when pool verification could not be read. `true` only once the save request itself came back with no RCI error |
+| `save_verified` | Bool, or `null` when pool verification could not be read. Whether the checksum on disk was actually seen to change |
 | `save_detail` | The full object `_save_config` returns |
 
 A write of a value that was already correct and a silently ignored write both read `changed: false`. `matches_intent` is what tells them apart.
+
+If the pool's post-write read fails, `set_dhcp_pool` retains `sent` and returns `verification_error` with a note that the write was attempted but its result and save state are unknown. `changed`, `matches_intent`, `config_saved` and `save_verified` are `null`; `save_attempted` is `false`. Check `get_dhcp_pool` and `diff_saved_config`. A failed read before the POST explicitly says nothing was sent.
 
 `config_saved: true` means the save request came back with no RCI error. It does not mean the save has landed on disk. `save_verified` is that signal.
 
@@ -111,9 +141,14 @@ A write of a value that was already correct and a silently ignored write both re
 
 Every tool in `tools/list` carries a `title` and MCP `annotations` with all four hints set explicitly: `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`. A client uses them to decide what to ask the user to confirm.
 
+| DHCP pool tool | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
+|---|---|---|---|---|
+| `get_dhcp_pool` | `true` | `false` | `true` | `false` |
+| `set_dhcp_pool` | `false` | `true` | `true` | `false` |
+
 A hint describes the worst case of a real call. `dry_run` is not taken into account: a tool that defaults to `dry_run=true` is annotated by what it does with `dry_run=false`.
 
-- **Destructive** (`destructiveHint: true`) — `set_port_forwarding`, `remove_port_forwarding`, `set_keendns_mapping`, `remove_keendns_mapping`, `set_dhcp_host`, `remove_dhcp_host`, `remove_dns_host`, `register_client`, `update_client`, `block_client`, `unblock_client`, `reboot`, `backup_config`, `backup_mcp_config`, `test_watch_rule`. "Create or update" counts as destructive, because an update overwrites the previous value
+- **Destructive** (`destructiveHint: true`) — `set_port_forwarding`, `remove_port_forwarding`, `set_keendns_mapping`, `remove_keendns_mapping`, `set_dhcp_host`, `remove_dhcp_host`, `set_dhcp_pool`, `remove_dns_host`, `register_client`, `update_client`, `block_client`, `unblock_client`, `reboot`, `backup_config`, `backup_mcp_config`, `test_watch_rule`. "Create or update" counts as destructive, because an update overwrites the previous value
 - **Writing, not destructive** — `set_dns_host`, which only adds a record and refuses a name that already resolves elsewhere, and `dump_log`, which writes a new timestamped file on every call
 - **Open world** (`openWorldHint: true`) — `run_ping` and `test_watch_rule`, whose target is an arbitrary host or URL. The router, the mesh extenders and the NAS configured in `.env` count as a closed domain
 

@@ -2,6 +2,19 @@
 
 Tool counts are stated as `before -> after`. Dates are MSK.
 
+## 2.12.0 — 2026-12-21
+
+DHCP pool capacity and range management, plus MCP 2026-07-28 support — 49 -> 51 tools.
+
+### Added
+- `get_dhcp_pool` reports occupied and free addresses, reservations, leases and free ranges. It counts reservations even when their devices are offline, instead of treating the router's `used` counter as occupancy.
+- `set_dhcp_pool` changes an existing pool's range or lease time, with a dry run by default, range checks, capacity warnings and verification of the whole pool configuration.
+- MCP `2026-07-28`: per-request metadata and header validation, `server/discover`, cache hints and tool execution errors reported with `isError`. Existing initialization-based protocol paths retain their behavior. See [docs/http-api.md](docs/http-api.md#modern-mcp-requests) for the supported features and limitations.
+
+### Fixed
+- `get_dhcp_leases` omitted offline devices that still held an unexpired lease. It now reads DHCP bindings and includes whether each device has a reservation.
+- Configuration write tools could write when `dry_run` was `null`, `0` or an empty string. Only an explicit JSON `false` now permits a write; all other values are dry runs.
+
 ## 2.11.1 — 2026-11-29
 
 ### Fixed

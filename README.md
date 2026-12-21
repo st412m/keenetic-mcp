@@ -1,6 +1,6 @@
 # Keenetic MCP Server
 
-MCP (Model Context Protocol) server for Keenetic routers. It runs directly on the router via Entware, with no dependencies outside the Python standard library. It gives an AI assistant 49 tools for monitoring and managing the router, reachable over MCP and over plain HTTP, plus a background watcher that calls out from the router when a rule matches.
+MCP (Model Context Protocol) server for Keenetic routers. It runs directly on the router via Entware, with no dependencies outside the Python standard library. It gives an AI assistant 51 tools for monitoring and managing the router, reachable over MCP and over plain HTTP, plus a background watcher that calls out from the router when a rule matches.
 
 ## Requirements
 
@@ -114,20 +114,20 @@ With your own reverse proxy instead of KeenDNS, point it at `http://<router LAN 
 
 ## Tools
 
-49 tools. One line per group; full descriptions in [docs/tools.md](docs/tools.md).
+51 tools. One line per group; full descriptions in [docs/tools.md](docs/tools.md).
 
 - **System** — `get_system_info`, `get_internet_status`, `get_interfaces`, `get_traffic`, `get_vpn_status`
 - **WiFi** — `get_wifi`, `get_wifi_stations`, `get_site_survey`, `get_channel_analysis`
-- **Clients** — `get_clients`, `get_unregistered_clients`, `get_dhcp_leases`, `get_dhcp_static`, `register_client`, `update_client`, `block_client`, `unblock_client`
+- **Clients** — `get_clients`, `get_unregistered_clients`, `get_dhcp_leases`, `get_dhcp_static`, `get_dhcp_pool`, `register_client`, `update_client`, `block_client`, `unblock_client`
 - **Config, read-only** — `get_config`, `get_config_state`, `diff_saved_config`, `get_port_forwarding`, `get_firewall_rules`, `get_keendns_mappings`, `get_dns_proxy`, `get_schedule`, `rci_query`
-- **Config, write** — `set_port_forwarding`, `remove_port_forwarding`, `set_keendns_mapping`, `remove_keendns_mapping`, `set_dhcp_host`, `remove_dhcp_host`, `set_dns_host`, `remove_dns_host`
+- **Config, write** — `set_port_forwarding`, `remove_port_forwarding`, `set_keendns_mapping`, `remove_keendns_mapping`, `set_dhcp_host`, `remove_dhcp_host`, `set_dhcp_pool`, `set_dns_host`, `remove_dns_host`
 - **Diagnostics** — `get_log`, `get_log_by_device`, `run_ping`, `get_watch_status`, `test_watch_rule`
 - **Mesh** — `get_mesh_nodes`, `get_extender_log`
 - **Storage** — `get_media`, `get_opkg_status`
 - **Backups and management** — `backup_config`, `backup_mcp_config`, `list_backups`, `dump_log`, `reboot`
 - **Security** — `get_web_access`
 
-Every write tool takes `dry_run`, defaulting to `true`: it returns the payload it would send and changes nothing.
+The tools in **Config, write** take `dry_run`, defaulting to `true`: they return the payload they would send and change nothing. Only an explicit JSON `false` permits a write; `null`, `0`, empty strings and other values remain dry runs.
 
 Beyond MCP, the tools are also reachable as `GET /<MCP_SECRET>/tool/<name>?arg=value` — see [docs/http-api.md](docs/http-api.md). The push side, where the router calls out on a matching event, is [docs/watcher.md](docs/watcher.md). Backups are [docs/backup.md](docs/backup.md).
 

@@ -11,7 +11,7 @@ PASS = ""
 SECRET = "changeme"
 PORT = 9584
 PROXY_NAME = "keenetic-mcp"
-VERSION = "2.11.1"
+VERSION = "2.12.0"
 
 # Backup config
 BACKUP_ENABLED = False
