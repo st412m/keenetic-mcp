@@ -172,4 +172,5 @@ More symptoms: [docs/troubleshooting.md](docs/troubleshooting.md).
 
 - [docs/](docs/) — [installation](docs/installation.md), [configuration](docs/configuration.md), [tools](docs/tools.md), [HTTP API](docs/http-api.md), [watcher](docs/watcher.md), [backups](docs/backup.md), [troubleshooting](docs/troubleshooting.md), [internals](docs/internals.md)
 - [CHANGELOG.md](CHANGELOG.md) — version history
+- [Privacy policy](PRIVACY.md) — what the server sends and keeps
 - [LICENSE](LICENSE) — MIT
