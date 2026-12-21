@@ -1,4 +1,6 @@
 import json
+import base64
+import binascii
 import http.server
 import threading
 import time
@@ -17,6 +19,8 @@ import watcher
 # structuredContent and outputSchema are not implemented.
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
+MODERN_PROTOCOL_VERSION = "2026-07-28"
+META_PREFIX = "io.modelcontextprotocol/"
 
 # Request body limits. A body up to MAX_BODY is read into memory. A larger one
 # up to MAX_BODY + DRAIN_BYTES is read and discarded within DRAIN_SECONDS and
@@ -57,7 +61,112 @@ def _rpc_error(req_id, code, message):
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
 
-def handle_post(raw_body, protocol_header=None):
+def _is_modern(body, protocol_header, headers):
+    params = body.get("params")
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    if isinstance(meta, dict) and META_PREFIX + "protocolVersion" in meta:
+        return True
+    method = body.get("method")
+    if method == "server/discover":
+        return True
+    versions = (headers.get_all("MCP-Protocol-Version", []) if headers is not None
+                else [protocol_header])
+    return method != "initialize" and any(
+        isinstance(value, str) and value.strip() == MODERN_PROTOCOL_VERSION for value in versions)
+
+
+def _modern_header(headers, protocol_header, name):
+    if headers is not None:
+        values = headers.get_all(name, [])
+    else:
+        values = [protocol_header] if name == "MCP-Protocol-Version" and protocol_header is not None else []
+    if len(values) != 1:
+        raise ValueError("Header mismatch: %s must appear exactly once" % name)
+    value = values[0].strip()
+    if any(ord(char) < 32 and char != "\t" or ord(char) > 126 for char in value):
+        raise ValueError("Header mismatch: %s contains invalid characters" % name)
+    if name == "Mcp-Name" and value.startswith("=?base64?"):
+        if not value.endswith("?="):
+            raise ValueError("Header mismatch: malformed Mcp-Name encoding")
+        try:
+            value = base64.b64decode(value[9:-2], validate=True).decode("utf-8")
+        except (ValueError, binascii.Error, UnicodeError):
+            raise ValueError("Header mismatch: malformed Mcp-Name encoding")
+    return value
+
+
+def _handle_modern(body, protocol_header, headers):
+    if "id" not in body:
+        return 202, None
+    req_id = body["id"]
+    if type(req_id) not in (str, int):
+        return 400, _rpc_error(None, -32600, "Invalid Request: id must be a string or integer")
+    method = body.get("method")
+    if not isinstance(method, str):
+        return 400, _rpc_error(req_id, -32600, "Invalid Request: method must be a string")
+    params = body.get("params")
+    if not isinstance(params, dict):
+        return 400, _rpc_error(req_id, -32602, "Invalid params: params must be an object")
+    meta = params.get("_meta")
+    if not isinstance(meta, dict):
+        return 400, _rpc_error(req_id, -32602, "Invalid params: _meta must be an object")
+    version = meta.get(META_PREFIX + "protocolVersion")
+    if not isinstance(version, str):
+        return 400, _rpc_error(req_id, -32602,
+                               "Invalid params: %sprotocolVersion must be a string" % META_PREFIX)
+
+    expected = [("MCP-Protocol-Version", version), ("Mcp-Method", method)]
+    if method == "tools/call":
+        expected.append(("Mcp-Name", params.get("name")))
+    try:
+        for name, value in expected:
+            actual = _modern_header(headers, protocol_header, name)
+            if isinstance(value, str) and actual != value:
+                raise ValueError("Header mismatch: %s value '%s' does not match body value '%s'" %
+                                 (name, actual[:60], value[:60]))
+    except ValueError as e:
+        return 400, _rpc_error(req_id, -32020, str(e))
+
+    if version != MODERN_PROTOCOL_VERSION:
+        response = _rpc_error(req_id, -32022, "Unsupported protocol version: %s" % version[:60])
+        response["error"]["data"] = {"supported": [MODERN_PROTOCOL_VERSION], "requested": version}
+        return 400, response
+    if not isinstance(meta.get(META_PREFIX + "clientCapabilities"), dict):
+        return 400, _rpc_error(req_id, -32602,
+                               "Invalid params: %sclientCapabilities must be an object" % META_PREFIX)
+
+    result = {"resultType": "complete", "_meta": {META_PREFIX + "serverInfo": {
+        "name": "keenetic-mcp", "version": VERSION}}}
+    if method == "server/discover":
+        result.update(supportedVersions=[MODERN_PROTOCOL_VERSION], capabilities={"tools": {}},
+                      ttlMs=0, cacheScope="private")
+    elif method == "tools/list":
+        result.update(tools=[
+            {"name": k, "title": v["title"], "description": v["description"],
+             "inputSchema": v["inputSchema"], "annotations": v["annotations"]}
+            for k, v in TOOLS.items()
+        ], ttlMs=0, cacheScope="private")
+    elif method == "tools/call":
+        name, arguments = params.get("name"), params.get("arguments", {})
+        if not isinstance(name, str):
+            return 200, _rpc_error(req_id, -32602, "Invalid params: name must be a string")
+        if not isinstance(arguments, dict):
+            return 200, _rpc_error(req_id, -32602, "Invalid params: arguments must be an object")
+        if name not in TOOLS:
+            return 200, _rpc_error(req_id, -32602, "Unknown tool: %s" % name[:60])
+        try:
+            text = call_tool(name, arguments)
+            result["isError"] = False
+        except Exception as e:
+            text = str(e)
+            result["isError"] = True
+        result["content"] = [{"type": "text", "text": text}]
+    else:
+        return 404, _rpc_error(req_id, -32601, "Method not found: %s" % method[:60])
+    return 200, {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def handle_post(raw_body, protocol_header=None, headers=None):
     """One POST to /<SECRET>, without the socket. raw_body is the request body
     as bytes, or None when Content-Length was unusable. Returns
     (http_status, payload): payload is the JSON-RPC response as a dict, or
@@ -72,6 +181,11 @@ def handle_post(raw_body, protocol_header=None):
     if not isinstance(body, dict):
         return 400, _rpc_error(None, -32600, "Invalid Request: expected a single "
                                              "JSON-RPC object (batches are not supported)")
+
+    if headers is not None:
+        protocol_header = headers.get("MCP-Protocol-Version")
+    if _is_modern(body, protocol_header, headers):
+        return _handle_modern(body, protocol_header, headers)
 
     method = body.get("method", "")
     req_id = body.get("id")
@@ -301,7 +415,7 @@ class MCPHandler(http.server.BaseHTTPRequestHandler):
                        "connection closed" % (self._client(), length, self.timeout))
                 return
             raw_body = bytes(data)
-        code, response = handle_post(raw_body, self.headers.get("MCP-Protocol-Version"))
+        code, response = handle_post(raw_body, self.headers.get("MCP-Protocol-Version"), self.headers)
 
         if response is None:
             self._send(code)

@@ -4,7 +4,32 @@ The `GET` routes for clients that cannot speak MCP: Home Assistant's `rest` sens
 
 Besides the MCP protocol (POST `/<MCP_SECRET>`), the server answers a few plain `GET` requests, authenticated by the same secret token in the URL path.
 
-The MCP side supports protocol versions `2025-06-18`, `2025-03-26` and `2024-11-05`. `initialize` answers with the client's version when it is one of these, and with `2025-06-18` otherwise. On every other request an `MCP-Protocol-Version` header outside that list gets **400**; a request without the header is accepted. A notification (a message with no `id`) gets **202** with an empty body. Batches are not supported: a JSON array, like any body that is not a single JSON object, gets 400 with JSON-RPC error `-32600`, and a body that is not JSON at all gets 400 with `-32700`.
+The legacy MCP path supports protocol versions `2025-06-18`, `2025-03-26` and `2024-11-05`. `initialize` answers with the client's version when it is one of these, and with `2025-06-18` otherwise. On every other legacy request an `MCP-Protocol-Version` header outside that list gets **400**; a request without the header is accepted. A notification (a message with no `id`) gets **202** with an empty body. Batches are not supported: a JSON array, like any body that is not a single JSON object, gets 400 with JSON-RPC error `-32600`, and a body that is not JSON at all gets 400 with `-32700`.
+
+## Modern MCP requests
+
+MCP `2026-07-28` also works without an initialization handshake. Each request
+includes `params._meta` with `io.modelcontextprotocol/protocolVersion` and an
+object-valued `io.modelcontextprotocol/clientCapabilities`, plus matching
+`MCP-Protocol-Version` and `Mcp-Method` headers. `tools/call` also requires a
+matching `Mcp-Name`; Base64 sentinel values are decoded before comparison.
+Missing, repeated or mismatched required headers get HTTP 400 / `-32020`.
+Unsupported modern versions get HTTP 400 / `-32022`. Modern results include
+`resultType: "complete"` and server identity in `_meta`.
+
+`server/discover`, `tools/list` and `tools/call` are supported. Unknown methods,
+including modern `initialize`, `ping` and `subscriptions/listen`, get HTTP 404 /
+`-32601`. Invalid tool names or arguments get HTTP 200 / `-32602`; tool exceptions
+produce a result with `isError: true`. Discovery and tool lists use `ttlMs: 0`
+and `cacheScope: "private"`.
+
+Limitations: `Origin` is not validated, despite the MCP transport's MUST
+requirement; access uses the secret in the URL path. This is a deliberate
+conformance gap, and the URL secret does not implement Origin validation.
+There is no SSE, `subscriptions/listen`, `x-mcp-header` parameter mirroring or
+`structuredContent`. `GET /<MCP_SECRET>` keeps its plain JSON response and
+advertises `2025-06-18`. Protocol version `2025-11-25` is not added. The existing
+initialization-based protocol paths retain their previous behavior.
 
 ## Calling tools over HTTP
 
