@@ -559,5 +559,95 @@ class Part1bTests(FakeRCI):
         self.assertEqual(result["idle_reservations"][0]["name"], "")
 
 
+class Part3bTests(FakeRCI):
+    def apply(self, dry_run, **args):
+        self.trees["ip/dhcp/pool"]["main"] = pool()
+        self.posts.clear()
+        self.reads.clear()
+        self.save.reset_mock()
+        result = json.loads(self.set_pool(dry_run=dry_run, **args))
+        if dry_run:
+            self.assertEqual(self.posts, [])
+            self.save.assert_not_called()
+        else:
+            self.assertEqual(len(self.posts), 1)
+            self.assertTrue(result["matches_intent"])
+            self.save.assert_called_once()
+        reads = list(self.trees)
+        if not dry_run:
+            reads += ["ip/dhcp/pool"] * 2
+        self.assertCountEqual(self.reads, reads)
+        return result
+
+    def assertMeshWarning(self, warning):
+        for fragment in ("mesh extenders", "re-apply", "Wi-Fi clients", "30 s"):
+            self.assertIn(fragment, warning)
+
+    def test_range_warning_for_extender_in_bindings(self):
+        extender = dict(binding(99, expires="infinity", mode="extender"), device="test-model")
+        for records in ([extender], extender):
+            self.trees["show/ip/dhcp/bindings"]["lease"] = records
+            for dry_run in (True, False):
+                with self.subTest(unwrapped=isinstance(records, dict), dry_run=dry_run):
+                    result = self.apply(dry_run, end=ip(20))
+                    self.assertEqual(len(result["warnings"]), 1)
+                    self.assertMeshWarning(result["warnings"][0])
+                    payload = result["would_send"] if dry_run else result["sent"]
+                    self.assertEqual(payload, {"ip": {"dhcp": {"pool": {
+                        "name": "main", "range": {"begin": ip(10), "end": ip(20)}}}}})
+
+    def test_range_warning_for_extender_only_in_hotspot(self):
+        self.trees["show/ip/hotspot"]["host"] = [dict(binding(99), active=True, mode="extender")]
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                result = self.apply(dry_run, end=ip(20))
+                self.assertEqual(len(result["warnings"]), 1)
+                self.assertMeshWarning(result["warnings"][0])
+
+    def test_range_warning_appended_after_existing_warnings(self):
+        self.trees["ip/dhcp/host"] = [reservation(10)]
+        self.trees["show/ip/dhcp/bindings"]["lease"] = [binding(19), binding(11, 10)]
+        self.trees["show/ip/hotspot"]["host"] = [dict(binding(12), active=True)]
+        original_warnings = self.apply(True, end=ip(12))["warnings"]
+        self.assertEqual(len(original_warnings), 3)
+        self.trees["show/ip/dhcp/bindings"]["lease"].append(binding(99, mode="extender"))
+        self.trees["show/ip/hotspot"]["host"].append(dict(binding(99), active=True, mode="extender"))
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                result = self.apply(dry_run, end=ip(12))
+                self.assertEqual(len(result["warnings"]), 4)
+                self.assertEqual(result["warnings"][:-1], original_warnings)
+                self.assertMeshWarning(result["warnings"][-1])
+
+    def test_range_without_extender_has_no_mesh_warning(self):
+        self.trees["show/ip/dhcp/bindings"]["lease"] = [dict(binding(99, mode="router"), device="test-extender")]
+        self.trees["show/ip/hotspot"]["host"] = [dict(binding(98), active=True, mode="client")]
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                self.assertEqual(self.apply(dry_run, end=ip(20))["warnings"], [])
+
+    def test_lease_only_with_extender_has_no_mesh_warning(self):
+        for source in ("show/ip/dhcp/bindings", "show/ip/hotspot"):
+            self.trees["show/ip/dhcp/bindings"]["lease"] = []
+            self.trees["show/ip/hotspot"]["host"] = []
+            key = "lease" if source.endswith("bindings") else "host"
+            self.trees[source][key] = [binding(99, mode="extender")]
+            for dry_run in (True, False):
+                with self.subTest(source=source, dry_run=dry_run):
+                    result = self.apply(dry_run, lease_sec=600)
+                    self.assertEqual(result["warnings"], [])
+                    payload = result["would_send"] if dry_run else result["sent"]
+                    self.assertNotIn("range", payload["ip"]["dhcp"]["pool"])
+
+    def test_unchanged_range_with_extender_is_noop(self):
+        self.trees["show/ip/dhcp/bindings"]["lease"] = [binding(99, mode="extender")]
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                result = self.set_pool(end=ip(19), dry_run=dry_run)
+                self.assertIn("already", result)
+                self.assertEqual(self.posts, [])
+                self.save.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,9 @@ WRITE_TOOLS = {
             "Change an existing DHCP pool range and/or lease time. dry_run defaults to true: "
             "shows the payload, free addresses before/after and warnings without writing. "
             "Refuses invalid, overlapping or unsafe ranges. Use get_dhcp_pool first. "
-            "Real writes are saved and the whole pool configuration is checked against intent."
+            "Real writes are saved and the whole pool configuration is checked against intent. "
+            "A range change restarts the router's DHCP server and briefly disconnects "
+            "the Wi-Fi clients of mesh extenders."
         ),
         "inputSchema": {"type": "object", "properties": {
             "pool": {"type": "string", "description": "Pool name; default: the only pool with a range"},

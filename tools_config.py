@@ -468,6 +468,11 @@ def tool_set_dhcp_pool(args):
         if after and after["unmanaged_in_range"]:
             warnings.append("Active hosts with hand-set addresses in the new range: %s" %
                             ", ".join(host["ip"] for host in after["unmanaged_in_range"]))
+        if range_requested and any(entry.get("mode") == "extender"
+                                   for table in (bindings, hosts) for entry in table):
+            warnings.append("Changing the DHCP range makes mesh extenders re-apply the segment; "
+                            "their Wi-Fi clients may disconnect for up to about 30 s "
+                            "(observed once, not a guarantee).")
         extra = {"warnings": warnings, "free_before": before["free"] if before else None,
                  "free_after": after["free"] if after else None}
     except GuardError as e:
